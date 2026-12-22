@@ -1,0 +1,30 @@
+# ============================================================
+# 版本控制忽略规则：非源码产物不入库
+# 依据：用户要求「非源码不提交」；源码目录 electron/、renderer/、
+# scripts/ 与构建资源 build/（electron-builder 打包图标来源）不在此列，
+# 必须继续纳入版本控制。
+# ============================================================
+
+# 依赖目录：npm 安装产物，可由 package-lock.json 还原
+node_modules/
+
+# 构建输出：electron-builder 打包产物（exe、nsis 压缩包、win-unpacked）
+dist/
+
+# 运行时日志：脚本与调试过程产生的日志文件
+*.log
+
+# 工具运行时缓存：本机工具生成的会话标题缓存，与源码无关
+.usage-title-cache/
+
+# 本地环境变量文件：可能含本机配置或凭据，不入库
+.env
+.env.local
+.env.*.local
+
+# 编辑器与操作系统生成文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

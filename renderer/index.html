@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<title>OctoMigrate For MySQL</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <nav class="steps" id="steps">
+    <button class="step on" data-step="0"><i>1</i><span data-i18n="step.file">选择文件</span></button>
+    <span class="step-line"></span>
+    <button class="step" data-step="1"><i>2</i><span data-i18n="step.conn">连接目标</span></button>
+    <span class="step-line"></span>
+    <button class="step" data-step="2"><i>3</i><span data-i18n="step.run">执行</span></button>
+    <div class="lang-switch">
+      <button class="lang-btn" id="aboutBtn" data-i18n="about.button">关于</button>
+      <button class="lang-btn" id="langBtn">EN</button>
+    </div>
+  </nav>
+
+  <div class="body">
+    <section class="pane on" data-pane="0">
+      <div class="pane-inner fill">
+        <button class="dropzone" id="dropEmpty">
+          <svg class="dz-icon" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path d="M400.913896 317.834422m-52.72277 0a52.722769 52.722769 0 1 0 105.445539 0 52.722769 52.722769 0 1 0-105.445539 0Z" fill="currentColor"/>
+            <path d="M622.389469 317.834422m-52.72277 0a52.722769 52.722769 0 1 0 105.445539 0 52.722769 52.722769 0 1 0-105.445539 0Z" fill="currentColor"/>
+            <path d="M852.352608 744.50941c-17.474403 0-31.653632-14.17923-31.653632-31.653632V372.254705c0-170.350463-138.596977-308.94744-309.047294-308.94744-70.996002 0-140.394344 24.963432-195.513603 70.297026-13.480254 11.083764-33.451 9.186543-44.534764-4.393565-11.083764-13.480254-9.186543-33.451 4.393565-44.534763 66.40273-54.61999 150.080156-84.675963 235.654802-84.675963 205.299269 0 372.254705 166.955436 372.254705 372.254705v340.601073c0.099854 17.474403-14.079376 31.653632-31.553779 31.653632zM171.050609 744.50941c-17.474403 0-31.653632-14.17923-31.653632-31.653632V372.254705c0-60.810922 15.177767-121.322282 43.935641-174.843881 8.28786-15.377474 27.459776-21.168991 42.83725-12.980985 15.377474 8.28786 21.168991 27.459776 12.980985 42.83725-23.765188 44.43491-36.446611 94.561482-36.446611 144.987616v340.601073c0 17.474403-14.17923 31.653632-31.653633 31.653632z" fill="currentColor"/>
+            <path d="M178.739347 961.291858c-98.555631 0-178.738176-80.182545-178.738177-178.738177V635.469137c0-17.474403 14.17923-31.653632 31.653633-31.653632s31.653632 14.17923 31.653632 31.653632v147.084544c0 63.606826 51.824086 115.430912 115.430912 115.430912 17.474403 0 31.653632 14.17923 31.653632 31.653632s-14.17923 31.653632-31.653632 31.653633zM281.588688 919.153584c-8.188006 0-16.376012-3.195319-22.566943-9.486105-12.282009-12.481716-12.082301-32.552316 0.399415-44.734471 22.367235-21.967821 34.749098-51.224963 34.749098-82.279473V635.469137c0-17.474403 14.17923-31.653632 31.653633-31.653632s31.653632 14.17923 31.653632 31.653632v147.084544c0 48.229352-19.072062 93.463091-53.721307 127.513213-6.091078 5.991224-14.17923 9.086689-22.167528 9.08669zM844.564018 961.291858c-98.555631 0-178.738176-80.182545-178.738177-178.738177V635.469137c0-17.474403 14.17923-31.653632 31.653632-31.653632s31.653632 14.17923 31.653633 31.653632v147.084544c0 63.606826 51.824086 115.430912 115.430912 115.430912S959.994929 846.260361 959.994929 782.553681V635.469137c0-17.474403 14.17923-31.653632 31.653633-31.653632s31.653632 14.17923 31.653632 31.653632v147.084544c0 98.555631-80.182545 178.738176-178.738176 178.738177zM511.651682 945.814529c-17.474403 0-31.653632-14.17923-31.653632-31.653632V619.991809c0-17.474403 14.17923-31.653632 31.653632-31.653633s31.653632 14.17923 31.653632 31.653633V914.160897c0 17.474403-14.17923 31.653632-31.653632 31.653632z" fill="currentColor"/>
+          </svg>
+          <span class="dz-title" data-i18n="file.pick">选择 SQL 文件</span>
+        </button>
+
+        <div class="file-row" id="fileRow" hidden>
+          <div class="file-info">
+            <span class="fi-name" id="fiName"></span>
+            <span class="fi-meta" id="fiMeta"></span>
+          </div>
+          <button class="pick-btn" id="repick" data-i18n="file.repick">重新选择</button>
+        </div>
+
+        <div class="scan-line" id="scanState" hidden></div>
+
+        <div class="table-toolbar" id="tableToolbar" hidden>
+          <input class="search" id="tableSearch" data-i18n-placeholder="table.search" placeholder="搜索表名">
+          <label class="check inline"><input type="checkbox" id="selectAll" checked> <span data-i18n="table.selectAll">全选</span></label>
+          <button class="mini-btn" id="invertBtn" data-i18n="table.invert">反选</button>
+          <span class="sel-count" id="selCount"></span>
+        </div>
+        <div class="table-wrap" id="tableWrap" hidden>
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th class="c-check"></th>
+                <th class="sortable" data-sort="name"><span data-i18n="col.name">表名</span><span class="arrow"></span></th>
+                <th class="c-num sortable" data-sort="bytes"><span data-i18n="col.size">大小</span><span class="arrow"></span></th>
+                <th class="c-num sortable" data-sort="rows"><span data-i18n="col.rows">预估行数</span><span class="arrow"></span></th>
+                <th class="c-num sortable" data-sort="stmts"><span data-i18n="col.stmts">INSERT 语句</span><span class="arrow"></span></th>
+              </tr>
+            </thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane" data-pane="1">
+      <div class="pane-inner">
+        <div class="card conn-form">
+          <div class="conn-group">
+            <div class="group-title" data-i18n="conn.groupServer">服务器</div>
+            <div class="conn-row">
+              <span class="row-label" data-i18n="conn.host">主机</span>
+              <input id="host" value="127.0.0.1">
+              <span class="row-label narrow" data-i18n="conn.port">端口</span>
+              <input id="port" class="narrow" value="3306">
+            </div>
+            <div class="conn-row">
+              <span class="row-label" data-i18n="conn.database">目标库</span>
+              <input id="database" value="">
+            </div>
+          </div>
+          <div class="conn-group">
+            <div class="group-title" data-i18n="conn.groupAuth">身份验证</div>
+            <div class="conn-row">
+              <span class="row-label" data-i18n="conn.user">用户</span>
+              <input id="user" value="">
+            </div>
+            <div class="conn-row">
+              <span class="row-label" data-i18n="conn.password">密码</span>
+              <input id="password" type="password" value="">
+            </div>
+          </div>
+          <div class="conn-actions">
+            <button class="ghost" id="probeBtn" data-i18n="conn.test">测试连接</button>
+          </div>
+        </div>
+        <div class="probe-box" id="probeBox" hidden></div>
+      </div>
+    </section>
+
+    <section class="pane" data-pane="2">
+      <div class="pane-inner">
+        <div class="opt-row">
+          <label><span data-i18n="opt.worker">并发 worker</span>
+            <select id="workerSel">
+              <option value="2">2</option><option value="4">4</option><option value="6">6</option>
+              <option value="8" selected>8</option><option value="12">12</option><option value="16">16</option>
+            </select>
+          </label>
+          <label><span data-i18n="opt.commit">提交阈值（MB）</span>
+            <select id="commitSel"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option></select>
+          </label>
+          <label class="check inline"><input type="checkbox" id="verifyChk" checked> <span data-i18n="opt.verify">导入后校验行数</span></label>
+          <label class="check inline"><input type="checkbox" id="aggr"> <span data-i18n="opt.aggr">激进模式</span></label>
+          <label class="check inline"><input type="checkbox" id="authEnable"> <span data-i18n="auth.enable">创建账号</span></label>
+          <label class="check inline"><input type="checkbox" id="grantEnable"> <span data-i18n="grant.enable">授权已有账号</span></label>
+        </div>
+        <div class="opt-note" id="optNote" hidden></div>
+
+        <div class="auth-box" id="authBox" hidden>
+          <div class="auth-hint" data-i18n="auth.hint">按所选场景为目标库预分配权限。执行时会先检测账号：已存在则只执行 GRANT，不存在才创建账号；语句由当前连接账号执行，请确认后再继续。</div>
+          <div class="auth-prod-hint" id="authProdHint" hidden data-i18n="auth.prodHint">生产建议：业务系统用「生产 · 业务系统」（仅数据读写与调用过程）；运维用「生产 · 运维人员」（含建表改表，导入与结构变更时使用）。</div>
+          <div class="auth-list" id="authList"></div>
+          <div class="auth-actions">
+            <button class="mini-btn" id="authAdd" type="button" data-i18n="auth.add">添加账号</button>
+          </div>
+          <div class="auth-perms" id="authPerms"></div>
+          <pre class="auth-sql" id="authSql"></pre>
+          <label class="check danger"><input type="checkbox" id="authConfirm"> <span data-i18n="auth.confirm">我确认执行以上 SQL（作用于目标库）</span></label>
+        </div>
+
+        <div class="auth-box grant-box" id="grantBox" hidden>
+          <div class="auth-hint" data-i18n="grant.hint">从目标库读取已有账号，勾选后只执行 GRANT，不创建账号；查询与授权都使用当前连接信息。</div>
+          <div class="grant-toolbar">
+            <button class="mini-btn" id="grantQuery" type="button" data-i18n="grant.query">查询已有用户</button>
+            <label class="grant-preset"><span data-i18n="auth.preset">使用场景</span><select id="grantPreset"></select></label>
+            <input class="grant-search" id="grantSearch" type="search" data-i18n-placeholder="grant.search" placeholder="搜索 user@host">
+          </div>
+          <div class="grant-users" id="grantUsers"></div>
+          <div class="auth-perms" id="grantPerms"></div>
+          <pre class="auth-sql" id="grantSql"></pre>
+          <label class="check danger"><input type="checkbox" id="grantConfirm"> <span data-i18n="grant.confirm">我确认执行以上 SQL（作用于目标库）</span></label>
+        </div>
+
+        <div class="aggr-box" id="aggrBox" hidden>
+          <div class="aggr-hint" id="aggrHint"></div>
+          <table class="aggr-table" id="aggrTable"></table>
+          <label class="check danger"><input type="checkbox" id="aggrAuth"> <span data-i18n="aggr.auth">我了解以上参数作用于整个实例，并授权执行，导入结束后自动恢复</span></label>
+        </div>
+
+        <div class="summary-list" id="summary"></div>
+      </div>
+    </section>
+
+    <section class="pane run" data-pane="run">
+      <div class="overview">
+        <div class="ov-top">
+          <span class="pct" id="pct">0%</span>
+          <span class="state" id="statState"></span>
+        </div>
+        <div class="big-bar"><div id="bigFill"></div></div>
+        <div class="ov-stats">
+          <div><span class="k" data-i18n="stat.size">文件大小</span><span id="statSize">—</span></div>
+          <div><span class="k" data-i18n="stat.tables">表数量</span><span id="statTables">—</span></div>
+          <div><span class="k" data-i18n="stat.inserts">INSERT 语句</span><span id="statInserts">—</span></div>
+          <div><span class="k" data-i18n="stat.verify">校验</span><span id="statVerify">—</span></div>
+        </div>
+        <div class="verify-box" id="verifyBox" hidden>
+          <div class="verify-h" id="verifySummary"></div>
+          <div class="verify-list" id="verifyList"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-h"><span data-i18n="panel.workers">worker 状态</span></div>
+        <div class="workers" id="workers"></div>
+      </div>
+
+      <div class="panel logpanel">
+        <div class="panel-h"><span data-i18n="panel.log">运行日志</span></div>
+        <div class="log" id="log"></div>
+      </div>
+    </section>
+  </div>
+
+  <footer class="footer">
+    <div class="foot-note" id="footNote"></div>
+    <div class="foot-actions">
+      <button class="ghost" id="prevBtn" hidden data-i18n="nav.prev">上一步</button>
+      <button class="primary" id="nextBtn" data-i18n="nav.next">下一步</button>
+      <button class="ghost" id="stopBtn" hidden data-i18n="nav.stop">停止</button>
+    </div>
+  </footer>
+</div>
+
+<div class="modal" id="aboutModal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <span data-i18n="about.title">关于</span>
+      <button class="modal-close" id="aboutClose" type="button" aria-label="close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="about-name" id="aboutName"></div>
+      <div class="about-line" data-i18n="about.fontNote">本软件使用了 HarmonyOS Sans SC 字体（© 2021 Huawei Device Co., Ltd.），依据 HarmonyOS Sans Fonts License Agreement 使用。</div>
+      <details class="about-license">
+        <summary data-i18n="about.license">字体许可协议全文</summary>
+        <pre id="licenseText"></pre>
+      </details>
+    </div>
+  </div>
+</div>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

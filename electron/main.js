@@ -1,0 +1,793 @@
+const { app, BrowserWindow, ipcMain, dialog, screen, safeStorage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { scanDump, mergeRanges } = require('./importer/scanner');
+const {
+  openConnection,
+  probeServer,
+  createImportConnection,
+  applyAggressive,
+  restoreGlobals
+} = require('./importer/mysql');
+const { runDDL, runWorkerSlice } = require('./importer/runner');
+const { buildPlan } = require('./importer/planner');
+const { verifyTables } = require('./importer/verify');
+const { buildGrantSql, PRESETS } = require('./importer/grant');
+const i18n = require('./i18n');
+
+const t = (key, params) => i18n.t(key, params);
+
+// 主进程要处理 7.9GB 文件的解析与执行，默认约 4GB 的 V8 堆不够，提高到 8GB
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=8192');
+
+let mainWindow = null;
+const scanCache = new Map();
+
+/**
+ * 创建主窗口。
+ *
+ * <p>窗口尺寸按主显示器工作区的 88% 计算并限制上下限，避免小屏出现整体滚动条；
+ * 渲染层只通过 preload 暴露的 window.api 访问主进程能力，
+ * 开启 contextIsolation 且关闭 nodeIntegration，避免页面拿到 Node 权限。</p>
+ */
+function createWindow() {
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const width = Math.max(920, Math.min(1040, Math.round(workArea.width * 0.76)));
+  const height = Math.max(640, Math.min(800, Math.round(workArea.height * 0.78)));
+
+  mainWindow = new BrowserWindow({
+    width,
+    height,
+    minWidth: 900,
+    minHeight: 620,
+    center: true,
+    autoHideMenuBar: true,
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    title: 'OctoMigrate For MySQL',
+    backgroundColor: '#eef1f5',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+app.whenReady().then(() => {
+  const saved = loadSettings();
+  i18n.setLocale(saved.locale || i18n.normalize(app.getLocale()));
+  createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+/**
+ * 选择 SQL 文件。
+ *
+ * <p>数据来源：系统文件选择对话框；结果用途：返回给渲染层展示文件名与大小，
+ * 供后续扫描与导入计划使用。用户取消时返回 null。</p>
+ */
+ipcMain.handle('dialog:selectFile', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: t('dialog.selectTitle'),
+    properties: ['openFile'],
+    filters: [
+      { name: t('dialog.sqlFiles'), extensions: ['sql'] },
+      { name: t('dialog.allFiles'), extensions: ['*'] }
+    ]
+  });
+
+  if (result.canceled || !result.filePaths.length) {
+    return null;
+  }
+
+  const filePath = result.filePaths[0];
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    return { error: t('dialog.readFailed', { msg: err.message }) };
+  }
+
+  return {
+    filePath,
+    name: path.basename(filePath),
+    size: stat.size
+  };
+});
+
+/**
+ * 扫描文件并缓存完整计划。
+ *
+ * <p>数据来源：用户选择的 dump 文件；结果用途：向渲染层返回规模统计，
+ * 同时把表区间与结构语句区间缓存到主进程，供导入时直接生成分片计划。</p>
+ */
+ipcMain.handle('file:scan', async (event, filePath) => {
+  const sender = event.sender;
+  let lastReport = 0;
+
+  const result = await scanDump(filePath, (bytesRead, total, tables, inserts) => {
+    const now = Date.now();
+    if (now - lastReport < 300) {
+      return;
+    }
+    lastReport = now;
+    if (!sender.isDestroyed()) {
+      sender.send('file:scanProgress', { bytesRead, total, tables, inserts });
+    }
+  });
+
+  scanCache.set(filePath, result);
+
+  return {
+    total: result.total,
+    tables: result.tables,
+    inserts: result.inserts,
+    tableList: result.tableList.map((table) => ({
+      name: table.name,
+      bytes: table.bytes,
+      rows: table.expectedRows,
+      stmts: table.insertStatements
+    }))
+  };
+});
+
+/**
+ * 取扫描结果；缓存缺失时重新扫描一次。
+ */
+async function getScan(filePath) {
+  if (scanCache.has(filePath)) {
+    return scanCache.get(filePath);
+  }
+  const result = await scanDump(filePath);
+  scanCache.set(filePath, result);
+  return result;
+}
+
+let pendingImport = null;
+
+/**
+ * 把连接/执行异常转成可读提示。
+ *
+ * <p>mysql2 的连接失败常只有 code，message 可能为空或晦涩；这里把最常见的
+ * ECONNREFUSED 翻译成“服务未启动/端口不对”，避免界面出现「导入失败：」空提示。</p>
+ */
+function describeError(err) {
+  if (!err) {
+    return t('main.unknown');
+  }
+  if (err.i18nKey) {
+    return t(err.i18nKey, err.params);
+  }
+  if (err.code === 'ECONNREFUSED') {
+    return t('main.connRefused', { addr: err.address || '', port: err.port || '' });
+  }
+  return err.message || err.code || String(err);
+}
+
+/**
+ * 启动导入：结构串行 + 数据分片并行。
+ *
+ * <p>数据来源：渲染层传入的文件路径、连接配置与参数；处理：先用一条连接执行
+ * 全部结构语句，再按分片计划为每个 worker 建立独立连接并并发执行其负责的区间；
+ * 结果去向：写入目标库，进度与告警通过 IPC 回传。同一时间只允许一个导入任务。</p>
+ */
+ipcMain.handle('import:start', async (event, payload) => {
+  if (pendingImport) {
+    return { ok: false, message: t('main.busy') };
+  }
+
+  const sender = event.sender;
+  // 总时长从点击开始导入计时，覆盖建表、灌数、校验与参数恢复
+  const importStartedAt = Date.now();
+  const state = { stopRequested: false };
+  pendingImport = state;
+
+  const connections = [];
+  let lastProgress = 0;
+  let savedGlobals = null;
+  let globalConn = null;
+
+  function send(channel, data) {
+    if (!sender.isDestroyed()) {
+      sender.send(channel, data);
+    }
+  }
+
+  function emitProgress(data) {
+    const now = Date.now();
+    if (now - lastProgress < 300) {
+      return;
+    }
+    lastProgress = now;
+    send('import:progress', data);
+  }
+
+  async function closeAll(commit) {
+    for (const conn of connections) {
+      try {
+        if (commit) { await conn.query('COMMIT'); }
+        await conn.end();
+      } catch (err) {
+        /* 连接可能已断开，关闭失败不阻断结果回报 */
+      }
+    }
+    connections.length = 0;
+  }
+
+  /**
+   * 恢复激进模式改过的全局参数。
+   *
+   * <p>必须在关闭连接之前调用；恢复失败只记录错误日志，不改变导入结果。</p>
+   */
+  async function restoreIfNeeded() {
+    if (!savedGlobals || !savedGlobals.length || !globalConn) {
+      return;
+    }
+    try {
+      const warnings = await restoreGlobals(globalConn, savedGlobals);
+      warnings.forEach((item) => send('import:log', { level: 'warn', message: t(item.key, item.params) }));
+      // 只有全部恢复成功才报「已恢复」；有失败时必须单独提示人工核对，避免把失败掩盖成成功
+      if (warnings.length) {
+        send('import:log', {
+          level: 'warn',
+          message: t('main.aggrRestorePartial', {
+            names: warnings.map((item) => item.params.name).join(', ')
+          })
+        });
+      } else {
+        send('import:log', { level: 'info', message: t('main.aggrRestored') });
+      }
+    } catch (err) {
+      send('import:log', { level: 'error', message: t('main.restoreError', { msg: describeError(err) }) });
+    }
+    savedGlobals = null;
+  }
+
+  try {
+    const scan = await getScan(payload.filePath);
+    const options = payload.options || {};
+    const workerCount = Math.max(1, Math.min(16, Number(options.workerCount) || 1));
+    const commitBytes = (Number(options.commitMB) || 100) * 1024 * 1024;
+
+    const entry = await createImportConnection(payload.connection);
+    connections.push(entry.conn);
+    globalConn = entry.conn;
+    entry.info.forEach((item) => send('import:log', { level: 'info', message: t(item.key, item.params) }));
+    entry.warnings.forEach((item) => send('import:log', { level: 'warn', message: t(item.key, item.params) }));
+
+    // 目标库账号准备：仅在用户勾选并确认后执行 DCL，语句由 grant 模块重新生成，
+    // 渲染层传来的预览文本不参与执行；失败直接终止导入，避免用户误以为账号已就绪
+    if (payload.auth && payload.auth.enabled) {
+      const accounts = normalizeAuthAccounts(payload.auth);
+      if (!accounts.length) {
+        const missing = new Error('auth.needAccount');
+        missing.i18nKey = 'auth.needAccount';
+        throw missing;
+      }
+
+      const labels = [];
+      try {
+        for (const account of accounts) {
+          const grant = buildGrantSql(Object.assign({}, account, {
+            database: payload.connection.database
+          }));
+          for (const statement of grant.statements) {
+            await entry.conn.query(statement);
+          }
+          labels.push(account.user + '@' + grant.hosts.join('/'));
+        }
+      } catch (err) {
+        // 保留数据库原始错误文本，外层错误只负责给出「授权失败」这层语义
+        const wrapped = new Error('auth.failed');
+        wrapped.i18nKey = 'auth.failed';
+        wrapped.params = { msg: err.message };
+        throw wrapped;
+      }
+      send('import:log', {
+        level: 'info',
+        message: t('auth.applied', { list: labels.join(', ') })
+      });
+    }
+
+    // 授权已有账号：只执行 GRANT，不建号；与建号段可以同时启用，先建后授
+    if (payload.grant && payload.grant.enabled) {
+      const grantUsers = Array.isArray(payload.grant.users) ? payload.grant.users : [];
+      if (!grantUsers.length) {
+        const missing = new Error('grant.needUser');
+        missing.i18nKey = 'grant.needUser';
+        throw missing;
+      }
+
+      const granted = [];
+      try {
+        for (const item of grantUsers) {
+          const result = buildGrantSql({
+            user: item.user,
+            hosts: [item.host],
+            password: '',
+            database: payload.connection.database,
+            preset: payload.grant.preset,
+            includeCreate: false
+          });
+          for (const statement of result.statements) {
+            await entry.conn.query(statement);
+          }
+          granted.push(item.user + '@' + item.host);
+        }
+      } catch (err) {
+        const wrapped = new Error('grant.failed');
+        wrapped.i18nKey = 'grant.failed';
+        wrapped.params = { msg: err.message };
+        throw wrapped;
+      }
+      send('import:log', {
+        level: 'info',
+        message: t('grant.applied', { list: granted.join(', ') })
+      });
+    }
+
+    if (options.aggressive) {
+      if (!options.aggrAuthorized) {
+        await closeAll(false);
+        return { ok: false, message: t('main.aggrNoAuth') };
+      }
+      const selection = (entry.probe.aggressive || []).filter((item) => item.available);
+      const result = await applyAggressive(entry.conn, selection);
+      savedGlobals = result.applied;
+      result.warnings.forEach((item) => send('import:log', { level: 'warn', message: t(item.key, item.params) }));
+      if (savedGlobals.length) {
+        send('import:log', {
+          level: 'info',
+          message: t('main.aggrApplied', { names: savedGlobals.map((item) => item.name).join(', ') })
+        });
+      }
+    }
+
+    // 只处理用户勾选的表：结构语句与数据区间都按选中集合过滤，未选中的表完全不碰
+    const selectedNames = Array.isArray(payload.tables) && payload.tables.length
+      ? new Set(payload.tables)
+      : null;
+    const dataTables = selectedNames
+      ? scan.tableList.filter((table) => selectedNames.has(table.name))
+      : scan.tableList;
+
+    if (!dataTables.length) {
+      await restoreIfNeeded();
+      await closeAll(false);
+      return { ok: false, message: t('main.noTables') };
+    }
+
+    if (dataTables.length < scan.tableList.length) {
+      send('import:log', {
+        level: 'info',
+        message: t('main.subset', { n: dataTables.length, t: scan.tableList.length })
+      });
+    }
+
+    // 全局结构语句 + 选中表自身的 DROP/CREATE/ALTER/触发器，按文件顺序合并执行
+    const ddlRanges = mergeRanges(scan.ddlRanges.concat(
+      ...dataTables.map((table) => table.ddlRanges)
+    ));
+
+    send('import:log', { level: 'info', message: t('main.ddlStart', { n: ddlRanges.length }) });
+
+    const ddlResult = await runDDL(payload.filePath, entry.conn, ddlRanges, {
+      shouldStop: () => state.stopRequested,
+      onWarning: (warning) => send('import:log', { level: 'warn', message: t(warning.key, warning.params) }),
+      onProgress: (p) => emitProgress({ phase: 'DDL', done: p.done, total: p.total, statements: p.statements })
+    });
+
+    send('import:log', { level: 'info', message: t('main.ddlDone', { n: ddlResult.statements }) });
+
+    if (ddlResult.stopped) {
+      await restoreIfNeeded();
+      await closeAll(true);
+      return {
+        ok: true,
+        workerCount: 0,
+        inserts: 0,
+        insertedBytes: 0,
+        stopped: true,
+        durationMs: Date.now() - importStartedAt
+      };
+    }
+
+    const plan = buildPlan(dataTables, workerCount).filter((w) => w.tables.length > 0);
+    const totalBytes = plan.reduce((sum, w) => sum + w.bytes, 0);
+    send('import:log', { level: 'info', message: t('main.planDone', { n: plan.length, bytes: totalBytes }) });
+
+    const workers = [];
+    for (const worker of plan) {
+      const connection = await createImportConnection(payload.connection);
+      connections.push(connection.conn);
+      connection.warnings.forEach((item) => send('import:log', { level: 'warn', message: t(item.key, item.params) }));
+      workers.push({ conn: connection.conn, plan: worker });
+    }
+
+    const progress = new Array(workers.length).fill(0);
+    const workerTimings = [];
+    const results = await Promise.all(workers.map(async (worker, index) => {
+      const startedAt = Date.now();
+      const result = await runWorkerSlice(
+        payload.filePath,
+        worker.conn,
+        worker.plan,
+        commitBytes,
+        {
+          shouldStop: () => state.stopRequested,
+          onBytes: (processed) => {
+            progress[index] = processed;
+            const done = progress.reduce((sum, value) => sum + value, 0);
+            emitProgress({
+              phase: 'DATA',
+              workerIndex: index,
+              workerProcessed: processed,
+              workerTotal: worker.plan.bytes,
+              done,
+              total: totalBytes
+            });
+          }
+        }
+      );
+      // 每个 worker 的起止时间用于界面展示单列耗时；并发完成顺序不固定，按 index 回填
+      workerTimings[index] = {
+        index,
+        ms: Date.now() - startedAt,
+        tables: worker.plan.tables.length,
+        bytes: worker.plan.bytes,
+        inserts: result.inserts,
+        stopped: result.stopped
+      };
+      return result;
+    }));
+    send('import:workers', workerTimings);
+
+    const inserts = results.reduce((sum, r) => sum + r.inserts, 0);
+    const stopped = results.some((r) => r.stopped);
+
+    let verify = null;
+    if (!stopped && options.verify !== false) {
+      send('import:log', { level: 'info', message: t('main.verifyStart') });
+      send('import:progress', { phase: 'VERIFY' });
+      const verifyConn = await openConnection(payload.connection);
+      try {
+        verify = await verifyTables(verifyConn, String(payload.connection.database || '').trim(), dataTables,
+          (tableName, index, totalTables) => {
+            if (index === totalTables || index % 20 === 0) {
+              send('import:log', {
+                level: 'info',
+                message: t('main.verifyProgress', { i: index, n: totalTables, table: tableName })
+              });
+            }
+          });
+      } finally {
+        await verifyConn.end();
+      }
+
+      verify.mismatches.slice(0, 20).forEach((m) => {
+        send('import:log', {
+          level: 'error',
+          message: m.actual === null
+            ? t('main.verifyMismatchQuery', { table: m.table, e: m.expected, msg: m.error })
+            : t('main.verifyMismatch', { table: m.table, e: m.expected, a: m.actual })
+        });
+      });
+
+      if (verify.mismatches.length === 0) {
+        send('import:log', {
+          level: 'ok',
+          message: t('main.verifyPass', { n: verify.total, rows: verify.actualTotal })
+        });
+      } else {
+        send('import:log', {
+          level: 'warn',
+          message: t('main.verifyFail', { n: verify.mismatches.length })
+        });
+      }
+    }
+
+    await restoreIfNeeded();
+    await closeAll(true);
+
+    return {
+      ok: true,
+      workerCount: workers.length,
+      inserts,
+      insertedBytes: totalBytes,
+      stopped,
+      verify,
+      durationMs: Date.now() - importStartedAt,
+      workers: workerTimings
+    };
+  } catch (err) {
+    await restoreIfNeeded();
+    await closeAll(false);
+    return { ok: false, message: describeError(err) };
+  } finally {
+    pendingImport = null;
+  }
+});
+
+/**
+ * 探测服务端版本与变量，供界面预览初始化项与激进模式参数。
+ *
+ * <p>数据来源：用户填写的连接配置；处理：临时连接、探测后立即关闭；
+ * 结果去向：返回版本、能力表与可选的激进参数清单，不写入任何数据。</p>
+ */
+ipcMain.handle('server:probe', async (event, config) => {
+  let conn = null;
+  try {
+    conn = await openConnection(config || {});
+    const probe = await probeServer(conn);
+    return { ok: true, ...probe };
+  } catch (err) {
+    return { ok: false, message: describeError(err) };
+  } finally {
+    if (conn) {
+      try { await conn.end(); } catch (err) { /* 探测连接关闭失败不影响结果 */ }
+    }
+  }
+});
+
+/**
+ * 请求停止当前导入。
+ *
+ * <p>置停止标志后，各 worker 在当前语句结束时退出并提交未提交批，已提交数据保留。</p>
+ */
+ipcMain.handle('import:stop', () => {
+  if (pendingImport) {
+    pendingImport.stopRequested = true;
+    return { ok: true };
+  }
+  return { ok: false, message: t('main.noImport') };
+});
+
+/**
+ * 配置读写。
+ *
+ * <p>数据来源：渲染层左侧表单（连接与参数）；存储位置：userData/settings.json。
+ * 密码用 safeStorage 加密（Windows 走 DPAPI），落盘文件不含明文；
+ * 读取时解密回填，解密失败按空密码处理，避免阻断启动。</p>
+ */
+function settingsFile() {
+  return path.join(app.getPath('userData'), 'settings.json');
+}
+
+function loadSettings() {
+  try {
+    const raw = fs.readFileSync(settingsFile(), 'utf8');
+    const data = JSON.parse(raw) || {};
+    if (data.passwordEnc && safeStorage.isEncryptionAvailable()) {
+      try {
+        data.password = safeStorage.decryptString(Buffer.from(data.passwordEnc, 'base64'));
+      } catch (err) {
+        data.password = '';
+      }
+    }
+    delete data.passwordEnc;
+    return data;
+  } catch (err) {
+    return {};
+  }
+}
+
+function saveSettings(settings) {
+  const data = {
+    host: settings.host || '',
+    port: settings.port || '',
+    user: settings.user || '',
+    database: settings.database || '',
+    workerCount: settings.workerCount || '',
+    commitMB: settings.commitMB || '',
+    aggressive: !!settings.aggressive,
+    authEnabled: !!settings.authEnabled,
+    authAccounts: Array.isArray(settings.authAccounts) ? settings.authAccounts : [],
+    locale: settings.locale || i18n.getLocale()
+  };
+
+  if (settings.password) {
+    if (safeStorage.isEncryptionAvailable()) {
+      data.passwordEnc = safeStorage.encryptString(settings.password).toString('base64');
+    } else {
+      data.password = settings.password;
+    }
+  }
+
+  fs.writeFileSync(settingsFile(), JSON.stringify(data, null, 2), 'utf8');
+  return { ok: true };
+}
+
+/**
+ * 生成创建账号与授权的语句预览。
+ *
+ * <p>纯计算，不连接也不执行数据库；实际执行在 import:start 中重新生成同一份语句，
+ * 渲染层展示的文本不参与执行。</p>
+ */
+/**
+ * 把授权配置统一成账号数组：新结构用 accounts，旧结构（只配置过一个账号）包成单条。
+ */
+function normalizeAuthAccounts(auth) {
+  if (!auth) { return []; }
+  if (Array.isArray(auth.accounts)) { return auth.accounts; }
+  if (auth.user) {
+    return [{
+      user: auth.user,
+      hosts: auth.hosts || (auth.host ? [auth.host] : []),
+      preset: auth.preset,
+      password: auth.password
+    }];
+  }
+  return [];
+}
+
+// 渲染层按场景预选权限需要与主进程共用同一份预设，避免两处硬编码漂移
+ipcMain.on('auth:presets', (event) => {
+  event.returnValue = PRESETS;
+});
+
+ipcMain.handle('auth:preview', (event, payload) => {
+  const data = payload || {};
+  const accounts = normalizeAuthAccounts(data);
+  if (!accounts.length) {
+    return { ok: false, message: t('auth.needAccount'), details: [], statements: [] };
+  }
+
+  const statements = [];
+  const details = [];
+  accounts.forEach((account, index) => {
+    try {
+      const result = buildGrantSql(Object.assign({}, account, { database: data.database || '' }));
+      statements.push.apply(statements, result.statements);
+      details.push({ index, ok: true, permissions: result.permissions, hosts: result.hosts });
+    } catch (err) {
+      details.push({ index, ok: false, message: describeError(err) });
+    }
+  });
+
+  const failed = details.find((item) => !item.ok);
+  return {
+    ok: !failed,
+    message: failed ? failed.message : '',
+    failedIndex: failed ? failed.index : -1,
+    statements,
+    details
+  };
+});
+
+// 查询目标库已有账号：只读 mysql.user，排除 MySQL 自带系统账号；
+// 连接只用于本次查询，查完即关闭
+ipcMain.handle('auth:listUsers', async (event, payload) => {
+  const connection = payload && payload.connection ? payload.connection : null;
+  if (!connection || !connection.host || !connection.user) {
+    return { ok: false, message: t('auth.needConnection') };
+  }
+  let conn = null;
+  try {
+    conn = await openConnection(connection);
+    const [rows] = await conn.query('SELECT User, Host FROM mysql.user ORDER BY User, Host');
+    const systemUsers = ['root', 'mysql.sys', 'mysql.session', 'mysql.infoschema', 'debian-sys-maint'];
+    const users = rows
+      .filter((row) => row.User && systemUsers.indexOf(row.User) < 0)
+      .map((row) => ({ user: row.User, host: row.Host }));
+    return { ok: true, users };
+  } catch (err) {
+    return { ok: false, message: describeError(err) };
+  } finally {
+    if (conn) {
+      // 只读查询结果已确定，关闭失败不影响返回值；连接会随进程或 socket 超时释放
+      try { await conn.end(); } catch (closeErr) { /* 忽略关闭异常 */ }
+    }
+  }
+});
+
+// 授权已有账号的预览：只生成 GRANT，不生成 CREATE USER；
+// 执行端用同一个 buildGrantSql 重新生成，预览文本不参与执行
+ipcMain.handle('auth:previewGrant', (event, payload) => {
+  const data = payload || {};
+  const users = Array.isArray(data.users) ? data.users : [];
+  const statements = [];
+  const failed = [];
+  users.forEach((item, index) => {
+    try {
+      const result = buildGrantSql({
+        user: item.user,
+        hosts: [item.host],
+        password: '',
+        database: data.database || '',
+        preset: data.preset,
+        includeCreate: false
+      });
+      statements.push.apply(statements, result.statements);
+    } catch (err) {
+      failed.push({ index, message: describeError(err) });
+    }
+  });
+  const first = failed[0];
+  return {
+    ok: !first,
+    message: first ? first.message : '',
+    failedIndex: first ? first.index : -1,
+    statements
+  };
+});
+
+/**
+ * 应用信息：版本号与内置字体的许可协议原文。
+ *
+ * <p>字体文件随 renderer 打包，协议文本读取后按 NUL 截断（原始文件尾部有块填充）。</p>
+ */
+ipcMain.handle('app:about', () => {
+  let fontLicense = '';
+  try {
+    const raw = fs.readFileSync(
+      path.join(__dirname, '..', 'renderer', 'fonts', 'LICENSE.txt'),
+      'utf8'
+    );
+    fontLicense = raw.split('\u0000')[0].trim();
+  } catch (err) {
+    // 协议文件缺失不影响应用运行，界面只显示字体声明
+    fontLicense = '';
+  }
+  return { version: app.getVersion(), fontLicense };
+});
+
+ipcMain.handle('settings:load', () => loadSettings());
+ipcMain.handle('settings:save', (event, settings) => saveSettings(settings || {}));
+
+/**
+ * 按宿主机资源给出并发与提交阈值的推荐值。
+ *
+ * <p>数据来源：操作系统报告的核数与内存；口径：并发取「核数」与「内存允许的档位」
+ * 两者较小值并夹在 4–16 之间，每档内存放宽一档并发；提交阈值按总内存分 50/100/200 MB
+ * 三档。结果去向：第三步下拉框标注推荐项并显示依据。</p>
+ */
+ipcMain.handle('sys:recommend', () => {
+  const os = require('os');
+  const GB = 1024 * 1024 * 1024;
+  const cpus = os.cpus().length || 4;
+  const totalGB = Math.round(os.totalmem() / GB);
+  const freeGB = Math.round(os.freemem() / GB);
+
+  // 内存档位：8G 及以下最多 4 个 worker，16G 档最多 8 个，更大内存放开到 16
+  const memCap = totalGB <= 8 ? 4 : totalGB <= 16 ? 8 : 16;
+  let workers = Math.max(4, Math.min(16, cpus, memCap));
+  // 空闲内存不足时下调，避免多个 worker 同时持有大块缓冲区造成换页
+  if (freeGB <= 2) { workers = Math.min(workers, 4); }
+  if (freeGB <= 1) { workers = Math.min(workers, 2); }
+
+  // 吸附到下拉框已有档位，保证推荐项能被直接选中
+  const WORKER_OPTIONS = [2, 4, 6, 8, 12, 16];
+  workers = WORKER_OPTIONS.reduce((best, value) => (
+    Math.abs(value - workers) < Math.abs(best - workers) ? value : best
+  ), WORKER_OPTIONS[0]);
+
+  const commitMB = totalGB <= 8 ? 50 : totalGB <= 16 ? 100 : 200;
+
+  return { cpus, totalGB, freeGB, workers, commitMB };
+});
+
+/**
+ * 国际化：渲染层启动时同步取当前语言与字典，切换语言时写回配置。
+ */
+ipcMain.on('i18n:locale', (event) => {
+  event.returnValue = i18n.getLocale();
+});
+ipcMain.on('i18n:messages', (event) => {
+  event.returnValue = i18n.messages();
+});
+ipcMain.handle('i18n:set', (event, locale) => {
+  i18n.setLocale(locale);
+  const current = loadSettings();
+  saveSettings(Object.assign({}, current, { locale: i18n.getLocale() }));
+  return { ok: true, locale: i18n.getLocale() };
+});
