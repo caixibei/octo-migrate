@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, safeStorage, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { scanDump, mergeRanges } = require('./importer/scanner');
@@ -16,6 +16,9 @@ const scanCacheStore = require('./importer/scan-cache');
 const { verifyTablesParallel } = require('./importer/verify');
 const { buildGrantSql, PRESETS } = require('./importer/grant');
 const i18n = require('./i18n');
+const updater = require('./updater');
+// 关于弹窗展示的简介直接取自 package.json，避免文案在两处维护
+const pkg = require('../package.json');
 
 const t = (key, params) => i18n.t(key, params);
 
@@ -69,6 +72,16 @@ app.whenReady().then(() => {
   const saved = loadSettings();
   i18n.setLocale(saved.locale || i18n.normalize(app.getLocale()));
   createWindow();
+  // 安装版升级事件在窗口创建后注册：下载完成时由这里判断是否有导入任务在跑，
+  // 决定立即静默重启安装还是留给退出时安装
+  updater.initInstaller({
+    isBusy: () => Boolean(pendingImport),
+    send: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update:event', payload);
+      }
+    }
+  });
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -933,9 +946,13 @@ ipcMain.handle('auth:previewGrant', (event, payload) => {
 });
 
 /**
- * 应用信息：版本号与内置字体的许可协议原文。
+ * 应用信息：版本号、简介、仓库与许可证、运行环境，以及随包打入的准备协议原文。
  *
- * <p>字体文件随 renderer 打包，协议文本读取后按 NUL 截断（原始文件尾部有块填充）。</p>
+ * <p>数据来源：package.json 的版本与描述、打包内的 LICENSE 与字体协议文件、
+ * 运行时 process.versions；结果去向：关于弹窗的标题、简介、链接、环境行与两个折叠区。</p>
+ *
+ * <p>portable 标记供渲染层区分更新路径：便携版只打开下载页，安装版走静默升级。
+ * 两份协议文本缺失时各自降级为空串，不阻断关于弹窗的其他信息展示。</p>
  */
 ipcMain.handle('app:about', () => {
   let fontLicense = '';
@@ -949,7 +966,96 @@ ipcMain.handle('app:about', () => {
     // 协议文件缺失不影响应用运行，界面只显示字体声明
     fontLicense = '';
   }
-  return { version: app.getVersion(), fontLicense };
+  let appLicense = '';
+  try {
+    appLicense = fs.readFileSync(path.join(__dirname, '..', 'LICENSE'), 'utf8').trim();
+  } catch (err) {
+    // 打包遗漏 LICENSE 时省略项目许可全文，其余关于信息照常展示
+    appLicense = '';
+  }
+  return {
+    version: app.getVersion(),
+    description: pkg.description,
+    repoUrl: updater.REPO_URL,
+    releasesUrl: updater.RELEASES_URL,
+    license: pkg.license,
+    portable: updater.isPortable(),
+    packaged: app.isPackaged,
+    versions: {
+      electron: process.versions.electron || '',
+      chrome: process.versions.chrome || '',
+      node: process.versions.node || ''
+    },
+    appLicense,
+    fontLicense
+  };
+});
+
+/**
+ * 在系统浏览器打开外部链接。
+ *
+ * <p>安全边界：只放行 https 且主机名精确等于 github.com 的地址。渲染层传入的任意字符串
+ * 都先在此校验，避免界面文本被拼接成任意协议或第三方站点后打开。
+ * 校验失败与打开失败都只回传原因，由界面显示提示。</p>
+ */
+const EXTERNAL_HOST = 'github.com';
+ipcMain.handle('shell:openExternal', async (event, url) => {
+  let target = null;
+  try {
+    target = new URL(String(url || ''));
+  } catch (err) {
+    return { ok: false, reason: 'invalidUrl' };
+  }
+  if (target.protocol !== 'https:' || target.hostname !== EXTERNAL_HOST) {
+    return { ok: false, reason: 'notAllowed' };
+  }
+  try {
+    await shell.openExternal(target.toString());
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: 'openFailed', message: err && err.message ? err.message : String(err) };
+  }
+});
+
+/**
+ * 检查更新：便携版比对远端发布版本，安装版交给 electron-updater 后台下载。
+ *
+ * <p>开发模式既没有安装器也不存在就地替换的目录，直接返回不支持，
+ * 避免在 npm start 下触发升级器的打包路径校验异常。</p>
+ */
+ipcMain.handle('update:check', async () => {
+  if (!app.isPackaged) {
+    return { ok: false, mode: 'dev', reason: 'devMode' };
+  }
+  if (updater.isPortable()) {
+    try {
+      return await updater.checkPortable(app.getVersion());
+    } catch (err) {
+      return {
+        ok: false,
+        mode: 'portable',
+        reason: 'checkFailed',
+        message: err && err.message ? err.message : String(err)
+      };
+    }
+  }
+  return updater.checkInstaller();
+});
+
+/**
+ * 立即静默安装已下载的新版本（安装版）。
+ *
+ * <p>导入任务正在写入目标库且持有参数恢复流程，中途重启会留下半导入的库，
+ * 因此有任务在跑时只回传 busy，由界面提示稍后安装或退出时自动安装。</p>
+ */
+ipcMain.handle('update:install', () => {
+  if (pendingImport) {
+    return { ok: false, reason: 'busy' };
+  }
+  if (!app.isPackaged || updater.isPortable()) {
+    return { ok: false, reason: 'notSupported' };
+  }
+  return updater.install();
 });
 
 ipcMain.handle('settings:load', () => loadSettings());

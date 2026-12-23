@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-// 只向渲染层暴露最小能力集：选文件、扫描、导入控制、进度订阅与配置读写。
+// 只向渲染层暴露最小能力集：选文件、扫描、导入控制、进度订阅、配置读写、
+// 应用信息、外链打开与更新检查；外链的域名白名单在主进程校验。
 // 数据库凭据与文件句柄都留在主进程，渲染层拿不到 Node 权限。
 contextBridge.exposeInMainWorld('api', {
   selectFile: () => ipcRenderer.invoke('dialog:selectFile'),
@@ -19,6 +20,14 @@ contextBridge.exposeInMainWorld('api', {
   listAuthUsers: (payload) => ipcRenderer.invoke('auth:listUsers', payload),
   previewGrant: (payload) => ipcRenderer.invoke('auth:previewGrant', payload),
   getAbout: () => ipcRenderer.invoke('app:about'),
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateEvent: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('update:event', handler);
+    return () => ipcRenderer.removeListener('update:event', handler);
+  },
   onScanProgress: (callback) => {
     const handler = (_event, data) => callback(data);
     ipcRenderer.on('file:scanProgress', handler);

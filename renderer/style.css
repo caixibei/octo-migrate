@@ -73,6 +73,9 @@ button { font-family: var(--sans); }
   color: var(--muted); font-size: 12px; cursor: pointer;
 }
 .lang-btn:hover { border-color: var(--accent); color: var(--accent); }
+/* 顶栏 GitHub 入口：与语言按钮同高，只收窄左右内边距 */
+.lang-btn.icon-btn { display: inline-flex; align-items: center; padding: 5px 8px; }
+.lang-btn.icon-btn svg { width: 14px; height: 14px; display: block; }
 
 .body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .pane { display: none; flex: 1; min-height: 0; }
@@ -366,6 +369,26 @@ button.ghost.danger { color: var(--danger); border-color: #f0c2bd; }
   background: #f8fafc; color: var(--ink); font-family: var(--sans); font-size: 11.5px;
   line-height: 1.7; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto;
 }
+
+/* 关于弹窗：仓库/发布页链接行、运行环境与更新区 */
+.about-links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.about-link {
+  padding: 0; border: none; background: none; cursor: pointer;
+  font-family: var(--sans); font-size: 12.5px; color: var(--accent);
+}
+.about-link:hover { text-decoration: underline; }
+.about-dot { color: var(--soft); font-size: 12.5px; }
+.about-update { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.about-btn {
+  padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff;
+  color: var(--ink); font-size: 12.5px; cursor: pointer;
+}
+.about-btn:hover { border-color: var(--accent); color: var(--accent); }
+.about-btn:disabled { opacity: .6; cursor: default; }
+.about-status { font-size: 12.5px; color: var(--muted); }
+.about-status.ok { color: var(--accent); cursor: pointer; }
+.about-status.ok:hover { text-decoration: underline; }
+.about-status.warn { color: var(--warn); }
 
 @media (max-width: 980px) {
   .ov-stats { grid-template-columns: repeat(2, 1fr); }

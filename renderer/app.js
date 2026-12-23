@@ -75,10 +75,19 @@
   var stepButtons = document.querySelectorAll('.step');
   var panes = document.querySelectorAll('.pane');
   var langBtn = document.getElementById('langBtn');
+  var repoBtn = document.getElementById('repoBtn');
   var aboutBtn = document.getElementById('aboutBtn');
   var aboutModal = document.getElementById('aboutModal');
   var aboutClose = document.getElementById('aboutClose');
   var aboutName = document.getElementById('aboutName');
+  var aboutDesc = document.getElementById('aboutDesc');
+  var aboutRepo = document.getElementById('aboutRepo');
+  var aboutReleases = document.getElementById('aboutReleases');
+  var aboutLicense = document.getElementById('aboutLicense');
+  var aboutEnv = document.getElementById('aboutEnv');
+  var updateCheck = document.getElementById('updateCheck');
+  var updateStatus = document.getElementById('updateStatus');
+  var appLicenseText = document.getElementById('appLicenseText');
   var licenseText = document.getElementById('licenseText');
 
   var step = 0;
@@ -1632,26 +1641,175 @@
     renderGrantUsers();
     refreshGrantPreview();
     loadRecommend(false);
+    // 关于弹窗若正打开，随语言切换重译其字段；更新状态行由事件驱动，不在此重置
+    if (!aboutModal.hidden) { openAbout(); }
   }
 
   /**
-   * 打开关于弹窗：展示应用版本与内置字体许可，协议全文来自打包内的 LICENSE.txt。
+   * 关于弹窗的应用信息缓存与更新状态。
    *
-   * <p>数据来源：主进程 app:about；结果去向：弹窗内的名称、声明与可折叠协议全文。</p>
+   * <p>aboutInfo 首次打开弹窗时取一次并复用；updateState 记录本次检查的分发形态、
+   * 最新版本与下载页地址，供状态文字点击时决定「打开下载页」还是「立即安装」。</p>
    */
   var aboutInfo = null;
-  async function openAbout() {
+  var updateState = { mode: '', latest: '', url: '', state: '' };
+
+  /**
+   * 取应用信息：版本、简介、仓库与发布页地址、运行环境版本与两份协议原文。
+   *
+   * <p>数据来源：主进程 app:about；失败时返回 null，弹窗按缺失提示展示，不阻断打开。</p>
+   */
+  async function loadAbout() {
     if (!aboutInfo && api && api.getAbout) {
       try { aboutInfo = await api.getAbout(); } catch (err) { aboutInfo = null; }
     }
+    return aboutInfo;
+  }
+
+  /**
+   * 更新状态行的展示：文字与语义级别（ok 表示可点击的后续动作，warn 表示失败）。
+   */
+  function setUpdateStatus(text, level) {
+    updateStatus.textContent = text || '';
+    updateStatus.className = 'about-status' + (level ? ' ' + level : '');
+  }
+
+  /**
+   * 打开关于弹窗：展示版本、简介、仓库与许可、运行环境、更新入口与两份协议全文。
+   *
+   * <p>数据来源：主进程 app:about；结果去向：弹窗各字段与两个折叠区。
+   * 协议文件缺失时显示对应缺失提示，其余信息照常展示。</p>
+   */
+  async function openAbout() {
+    await loadAbout();
     aboutName.textContent = t('app.name') + (aboutInfo && aboutInfo.version ? ' ' + aboutInfo.version : '');
+    aboutDesc.textContent = aboutInfo && aboutInfo.description ? aboutInfo.description : '';
+    aboutRepo.textContent = t('about.repo');
+    aboutReleases.textContent = t('about.releases');
+    aboutLicense.textContent = aboutInfo && aboutInfo.license
+      ? t('about.licenseName', { license: aboutInfo.license })
+      : '';
+    aboutEnv.textContent = aboutInfo && aboutInfo.versions
+      ? t('about.env', {
+        electron: aboutInfo.versions.electron,
+        chrome: aboutInfo.versions.chrome,
+        node: aboutInfo.versions.node
+      })
+      : '';
+    appLicenseText.textContent = aboutInfo && aboutInfo.appLicense
+      ? aboutInfo.appLicense
+      : t('about.licenseMissing');
     licenseText.textContent = aboutInfo && aboutInfo.fontLicense
       ? aboutInfo.fontLicense
       : t('about.licenseMissing');
     aboutModal.hidden = false;
   }
 
+  /**
+   * 打开外部链接：地址由主进程校验域名，失败时只提示，不影响当前弹窗。
+   */
+  async function openExternal(url) {
+    if (!url || !api || !api.openExternal) { return; }
+    try {
+      var result = await api.openExternal(url);
+      if (result && !result.ok) { log(t('about.openFailed'), 'warn'); }
+    } catch (err) {
+      log(t('about.openFailed'), 'warn');
+    }
+  }
+
+  /**
+   * 检查更新：便携版直接比对远端版本并给出去下载页的入口；
+   * 安装版交给主进程后台下载，进度与就绪状态经 update:event 推送。
+   */
+  async function runUpdateCheck() {
+    if (!api || !api.checkUpdate) {
+      setUpdateStatus(t('about.updateUnsupported'), 'warn');
+      return;
+    }
+    updateCheck.disabled = true;
+    setUpdateStatus(t('about.checking'), '');
+    try {
+      var result = await api.checkUpdate();
+      if (!result || !result.ok) {
+        if (result && result.reason === 'devMode') {
+          setUpdateStatus(t('about.devMode'), 'warn');
+        } else {
+          setUpdateStatus(t('about.checkFailed', {
+            msg: (result && (result.message || result.reason)) || ''
+          }), 'warn');
+        }
+        return;
+      }
+      if (result.mode === 'installer') {
+        updateState = { mode: 'installer', latest: '', url: '', state: 'checking' };
+        return;
+      }
+      updateState = {
+        mode: 'portable',
+        latest: result.latest || '',
+        url: result.url || '',
+        state: result.hasUpdate ? 'found' : 'none'
+      };
+      setUpdateStatus(
+        result.hasUpdate
+          ? t('about.updateFound', { version: result.latest || '' })
+          : t('about.upToDate'),
+        result.hasUpdate ? 'ok' : ''
+      );
+    } catch (err) {
+      setUpdateStatus(t('about.checkFailed', { msg: err.message || '' }), 'warn');
+    } finally {
+      updateCheck.disabled = false;
+    }
+  }
+
   aboutBtn.addEventListener('click', openAbout);
+  repoBtn.addEventListener('click', async function () {
+    var info = await loadAbout();
+    await openExternal(info && info.repoUrl);
+  });
+  aboutRepo.addEventListener('click', function () { openExternal(aboutInfo && aboutInfo.repoUrl); });
+  aboutReleases.addEventListener('click', function () { openExternal(aboutInfo && aboutInfo.releasesUrl); });
+  updateCheck.addEventListener('click', runUpdateCheck);
+  // 状态文字承担后续动作：便携版发现新版本时打开下载页，安装版就绪且导入已结束时可立即安装
+  updateStatus.addEventListener('click', async function () {
+    if (updateState.mode === 'portable' && updateState.url) {
+      await openExternal(updateState.url);
+      return;
+    }
+    if (updateState.mode === 'installer' && updateState.state === 'ready-busy' && api && api.installUpdate) {
+      var result = await api.installUpdate();
+      if (!result || !result.ok) {
+        setUpdateStatus(
+          result && result.reason === 'busy'
+            ? t('about.updateBusy')
+            : t('about.updateFailed', { msg: (result && (result.message || result.reason)) || '' }),
+          'warn'
+        );
+      }
+    }
+  });
+  // 安装版下载进度与就绪状态由主进程推送，这里只负责展示
+  if (api && api.onUpdateEvent) {
+    api.onUpdateEvent(function (payload) {
+      var state = payload && payload.state ? payload.state : '';
+      updateState.state = state;
+      if (state === 'available') {
+        setUpdateStatus(t('about.updateAvailable', { version: payload.version || '' }), '');
+      } else if (state === 'downloading') {
+        setUpdateStatus(t('about.updateDownloading', { percent: payload.percent || 0 }), '');
+      } else if (state === 'none') {
+        setUpdateStatus(t('about.upToDate'), '');
+      } else if (state === 'ready') {
+        setUpdateStatus(t('about.updateReady'), 'ok');
+      } else if (state === 'ready-busy') {
+        setUpdateStatus(t('about.updateReadyBusy'), 'ok');
+      } else if (state === 'error') {
+        setUpdateStatus(t('about.updateFailed', { msg: payload.message || '' }), 'warn');
+      }
+    });
+  }
   aboutClose.addEventListener('click', function () { aboutModal.hidden = true; });
   aboutModal.addEventListener('click', function (event) {
     if (event.target === aboutModal) { aboutModal.hidden = true; }

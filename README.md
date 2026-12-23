@@ -7,7 +7,7 @@
 <p align="center">大 SQL 文件分片并行导入工具</p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.1.0--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.1.3--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -94,6 +94,19 @@ npm run dist
 
 - 导入会执行 dump 中的 DDL 与 DML，并可能临时调整服务器参数。请先在测试库验证，并对目标库做好备份。
 - 预期行数按 dump 中 INSERT 语句的元组数累计，通过存储过程、触发器等间接写入的数据不计入预期值，核对结果可能显示差异。
+
+## 软件说明
+
+OctoMigrate For MySQL 是面向数据库运维与开发人员的本地导入工具，只做一件事：把使用者自行提供的 MySQL dump 文件分片后并行导入使用者指定的目标库。
+
+工具不连接任何业务远端服务，不上传 dump 文件与库内数据，全部解析与写入都在本机与目标库之间完成。唯一的对外网络请求是「检查更新」：它只读取公开的 GitHub Releases 版本信息，不上报任何使用数据。
+
+## 免责声明
+
+- **本工具仅供合法使用。** 请仅对自己有权访问、有权导入的数据库使用本工具，并确保导入行为符合所在组织的授权流程、数据合规要求与所在地法律法规。
+- 导入会执行 dump 中的 DDL/DML 并可能临时调整目标库的会话与全局参数。请先在测试环境验证，并对目标库做好备份。
+- 使用本工具产生的数据写入、参数变更及由此带来的后果由使用者自行承担；作者不对因使用本工具导致的数据丢失、业务中断或其他损失承担责任。
+- 本项目按 MIT 许可证「按原样」提供，不附带任何明示或暗示的担保。
 
 ## 许可证
 
