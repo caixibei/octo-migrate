@@ -70,6 +70,7 @@
   var prevBtn = document.getElementById('prevBtn');
   var nextBtn = document.getElementById('nextBtn');
   var stopBtn = document.getElementById('stopBtn');
+  var closeBtn = document.getElementById('closeBtn');
   var footNote = document.getElementById('footNote');
   var stepButtons = document.querySelectorAll('.step');
   var panes = document.querySelectorAll('.pane');
@@ -960,6 +961,8 @@
     prevBtn.hidden = running || cur === 0;
     nextBtn.hidden = running && importing;
     stopBtn.hidden = !running || !importing;
+    // 关闭入口只在导入结束后出现；运行中由「停止」承担，完成后由「关闭任务」退出
+    closeBtn.hidden = !running || importing;
 
     if (running) {
       stopBtn.className = 'ghost danger';
@@ -1160,6 +1163,8 @@
     verifyBox.hidden = false;
     verifyList.textContent = '';
     statVerify.className = '';
+    // 每次渲染先回到中性基类，避免上一轮成功的 .ok 颜色残留到失败文案上
+    verifySummary.className = 'verify-h';
 
     if (!verify) {
       statVerify.textContent = t('verify.none');
@@ -1170,6 +1175,7 @@
     if (!verify.mismatches.length) {
       statVerify.textContent = t('verify.ok', { n: verify.total, rows: verify.actualTotal.toLocaleString() });
       statVerify.className = 'good';
+      verifySummary.className = 'verify-h ok';
       verifySummary.textContent = t('verify.okDetail', { n: verify.total, rows: verify.actualTotal });
       return;
     }
@@ -1344,6 +1350,11 @@
     }
     if (step < 2) { showStep(step + 1); return; }
     startImport();
+  });
+
+  // 导入完成后的退出入口：关闭窗口后由 window-all-closed 退出应用
+  closeBtn.addEventListener('click', function () {
+    window.close();
   });
 
   api.onScanProgress(function (p) {

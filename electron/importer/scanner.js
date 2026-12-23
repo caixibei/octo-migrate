@@ -25,11 +25,13 @@ function scanLines(filePath, onLine) {
       const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
       let start = 0;
 
-      for (let i = 0; i < buf.length; i++) {
-        if (buf[i] === 0x0a) {
-          onLine(buf.toString('utf8', start, i), carryOffset + start, carryOffset + i + 1);
-          start = i + 1;
-        }
+      // 用原生 indexOf 找换行：逐字节 JS 循环在数 GB 文件上会把扫描阶段变成纯 CPU 瓶颈，
+      // 而 indexOf 由原生实现扫描，查找的字节与切分位置完全一致
+      let newline = buf.indexOf(0x0a, start);
+      while (newline !== -1) {
+        onLine(buf.toString('utf8', start, newline), carryOffset + start, carryOffset + newline + 1);
+        start = newline + 1;
+        newline = buf.indexOf(0x0a, start);
       }
 
       carry = start < buf.length ? Buffer.from(buf.subarray(start)) : Buffer.alloc(0);
@@ -48,12 +50,6 @@ function scanLines(filePath, onLine) {
 }
 
 /**
- * 合并相邻或紧邻的语句区间，减少分片执行时打开文件的次数。
- *
- * <p>同一张表的 INSERT 在 dump 中通常连续，合并后每张表一般只剩一个区间；
- * gap 容忍 64 字节，用于跨越语句之间的换行。</p>
- */
-/**
  * 统计一条 INSERT 语句实际插入的行数。
  *
  * <p>mysqldump 的 extended INSERT 形如 `VALUES (...),(...),(...)`，每个顶层括号组是一行。
@@ -70,12 +66,32 @@ function countValueRows(stmt) {
   return rows;
 }
 
+// 合并后单段的上限：dump 中连续的 INSERT 之间只隔一个换行，不设上限时一张表会合并成
+// 单独一段，表内切块就永远拿不到可分配的粒度。按 64MB 左右切段，既减少开关文件次数，
+// 又保留重新组合的余地
+const MAX_MERGED_BYTES = 64 * 1024 * 1024;
+
+/**
+ * 合并相邻或紧邻的语句区间，减少分片执行时打开文件的次数。
+ *
+ * <p>数据来源：扫描阶段登记的单条语句区间；处理方式：按起始偏移排序后，只合并间隔
+ * 不超过 64 字节、且合并后不超过 {@code MAX_MERGED_BYTES} 的相邻区间；结果去向：
+ * 作为该表的数据区间交给分片计划，必要时再按目标分片字节重新组合。</p>
+ *
+ * <p>设置单段上限的原因：dump 的 INSERT 连续排列，无上限时整张表会合并成一段，
+ * 分片计划无法把同一张表拆给多个 worker。上限只影响区间数量，不改变覆盖范围。</p>
+ *
+ * @param {Array<{start:number,end:number}>} ranges
+ * @returns {Array<{start:number,end:number}>}
+ */
 function mergeRanges(ranges) {
   const sorted = ranges.slice().sort((a, b) => a.start - b.start);
   const merged = [];
   for (const range of sorted) {
     const last = merged[merged.length - 1];
-    if (last && range.start <= last.end + 64) {
+    const canMerge = last && range.start <= last.end + 64 &&
+      (last.end - last.start) < MAX_MERGED_BYTES;
+    if (canMerge) {
       last.end = Math.max(last.end, range.end);
     } else {
       merged.push({ start: range.start, end: range.end });

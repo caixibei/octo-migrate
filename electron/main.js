@@ -5,13 +5,15 @@ const { scanDump, mergeRanges } = require('./importer/scanner');
 const {
   openConnection,
   probeServer,
+  probeSplitSafeTables,
   createImportConnection,
   applyAggressive,
   restoreGlobals
 } = require('./importer/mysql');
 const { runDDL, runWorkerSlice } = require('./importer/runner');
-const { buildPlan } = require('./importer/planner');
-const { verifyTables } = require('./importer/verify');
+const { buildPlan, splitShards } = require('./importer/planner');
+const scanCacheStore = require('./importer/scan-cache');
+const { verifyTablesParallel } = require('./importer/verify');
 const { buildGrantSql, PRESETS } = require('./importer/grant');
 const i18n = require('./i18n');
 
@@ -21,7 +23,13 @@ const t = (key, params) => i18n.t(key, params);
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=8192');
 
 let mainWindow = null;
+// 文件路径 -> { size, mtimeMs, result }：内存缓存带文件指纹，
+// 同一进程内文件被替换时也会失效，不会拿旧区间去导新文件
 const scanCache = new Map();
+
+function scanCacheFile() {
+  return path.join(app.getPath('userData'), 'scan-cache.json');
+}
 
 /**
  * 创建主窗口。
@@ -106,14 +114,123 @@ ipcMain.handle('dialog:selectFile', async () => {
 });
 
 /**
+ * 把扫描结果裁剪成渲染层需要的摘要。
+ *
+ * <p>数据来源：scanDump 或缓存中的完整结果；结果去向：界面表格只展示表名、
+ * 数据字节、预期行数与 INSERT 条数，完整区间留在主进程供导入使用。</p>
+ */
+function scanSummary(result) {
+  return {
+    total: result.total,
+    tables: result.tables,
+    inserts: result.inserts,
+    tableList: result.tableList.map((table) => ({
+      name: table.name,
+      bytes: table.bytes,
+      rows: table.expectedRows,
+      stmts: table.insertStatements
+    }))
+  };
+}
+
+/**
+ * 查扫描缓存：先内存、再磁盘，路径与文件指纹都一致才算命中。
+ *
+ * <p>数据来源：本次选择的文件 stat 与上次扫描结果；结果去向：命中时直接复用，
+ * 未命中返回 null 由调用方重新扫描。指纹不一致的条目视为失效，不会复用。</p>
+ *
+ * @param {string} filePath
+ * @returns {Promise<Object|null>}
+ */
+async function findCachedScan(filePath) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    // 文件不可读时交给 scanDump 抛出带上下文的错误，这里不阻断后续流程
+    return null;
+  }
+
+  const local = scanCache.get(filePath);
+  if (local && local.size === stat.size && local.mtimeMs === stat.mtimeMs) {
+    return local.result;
+  }
+
+  const fromDisk = await scanCacheStore.read(scanCacheFile(), filePath, stat);
+  if (fromDisk) {
+    scanCache.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, result: fromDisk });
+    return fromDisk;
+  }
+  return null;
+}
+
+/**
+ * 记录扫描结果并异步落盘，供下次打开同一文件时复用。
+ *
+ * <p>内存缓存立即生效；磁盘写入不阻塞界面，失败只通过 notify 告警，
+ * 不影响本次扫描与导入。</p>
+ *
+ * @param {string} filePath
+ * @param {Object} result
+ * @param {(data:{level:string,message:string})=>void} [notify] 日志回调
+ */
+function rememberScan(filePath, result, notify) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    // 扫描刚完成却取不到 stat，属于文件被移动或权限变化；只提示缓存未写入
+    if (notify) {
+      notify({ level: 'warn', message: t('main.scanCacheWriteFailed', { msg: err.message }) });
+    }
+    return;
+  }
+
+  scanCache.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, result });
+  scanCacheStore.write(scanCacheFile(), filePath, stat, result)
+    .then((outcome) => {
+      if (!outcome.ok && notify) {
+        notify({ level: 'warn', message: t('main.scanCacheWriteFailed', { msg: outcome.error }) });
+      }
+    })
+    .catch((err) => {
+      if (notify) {
+        notify({ level: 'warn', message: t('main.scanCacheWriteFailed', { msg: err.message }) });
+      }
+    });
+}
+
+/**
  * 扫描文件并缓存完整计划。
  *
  * <p>数据来源：用户选择的 dump 文件；结果用途：向渲染层返回规模统计，
- * 同时把表区间与结构语句区间缓存到主进程，供导入时直接生成分片计划。</p>
+ * 同时把表区间与结构语句区间缓存到主进程与 userData，供导入时直接生成分片计划。
+ * 文件指纹未变化时直接复用上次结果，跳过整份重扫。</p>
  */
 ipcMain.handle('file:scan', async (event, filePath) => {
   const sender = event.sender;
   let lastReport = 0;
+
+  const notify = (data) => {
+    if (!sender.isDestroyed()) {
+      sender.send('import:log', data);
+    }
+  };
+
+  // 命中缓存时进度按 100% 回传，并在日志里说明来源，避免用户以为扫描被跳过
+  const cached = await findCachedScan(filePath);
+  if (cached) {
+    if (!sender.isDestroyed()) {
+      sender.send('file:scanProgress', {
+        bytesRead: cached.total,
+        total: cached.total,
+        tables: cached.tables,
+        inserts: cached.inserts
+      });
+    }
+    notify({ level: 'info', message: t('main.scanCacheHit', { file: path.basename(filePath) }) });
+    return scanSummary(cached);
+  }
 
   const result = await scanDump(filePath, (bytesRead, total, tables, inserts) => {
     const now = Date.now();
@@ -126,30 +243,30 @@ ipcMain.handle('file:scan', async (event, filePath) => {
     }
   });
 
-  scanCache.set(filePath, result);
+  rememberScan(filePath, result, notify);
 
-  return {
-    total: result.total,
-    tables: result.tables,
-    inserts: result.inserts,
-    tableList: result.tableList.map((table) => ({
-      name: table.name,
-      bytes: table.bytes,
-      rows: table.expectedRows,
-      stmts: table.insertStatements
-    }))
-  };
+  return scanSummary(result);
 });
 
 /**
- * 取扫描结果；缓存缺失时重新扫描一次。
+ * 取扫描结果：内存或磁盘缓存命中时直接复用，否则重新扫描一次。
+ *
+ * <p>缓存按路径与文件指纹（大小、修改时间）校验，指纹不一致视为失效，
+ * 不会用旧区间导入被替换过的文件。</p>
+ *
+ * @param {string} filePath
+ * @param {(data:{level:string,message:string})=>void} [notify] 日志回调
  */
-async function getScan(filePath) {
-  if (scanCache.has(filePath)) {
-    return scanCache.get(filePath);
+async function getScan(filePath, notify) {
+  const cached = await findCachedScan(filePath);
+  if (cached) {
+    if (notify) {
+      notify({ level: 'info', message: t('main.scanCacheHit', { file: path.basename(filePath) }) });
+    }
+    return cached;
   }
   const result = await scanDump(filePath);
-  scanCache.set(filePath, result);
+  rememberScan(filePath, result, notify);
   return result;
 }
 
@@ -254,7 +371,8 @@ ipcMain.handle('import:start', async (event, payload) => {
   }
 
   try {
-    const scan = await getScan(payload.filePath);
+    // 扫描结果可能来自内存或磁盘缓存；命中时通过导入日志告知，避免用户以为是重复扫描
+    const scan = await getScan(payload.filePath, (data) => send('import:log', data));
     const options = payload.options || {};
     const workerCount = Math.max(1, Math.min(16, Number(options.workerCount) || 1));
     const commitBytes = (Number(options.commitMB) || 100) * 1024 * 1024;
@@ -402,8 +520,67 @@ ipcMain.handle('import:start', async (event, payload) => {
       };
     }
 
-    const plan = buildPlan(dataTables, workerCount).filter((w) => w.tables.length > 0);
+    // 表内切块：把大表的连续 INSERT 区间拆成多个分片，让同一张表也能被多个 worker 并发导入。
+    // 单表至少有两片平均份额才值得切，避免小表被切碎后增加开关文件与提交次数。
+    const dataBytes = dataTables.reduce((sum, table) => sum + table.bytes, 0);
+    const targetShardBytes = Math.max(64 * 1024 * 1024, Math.floor(dataBytes / workerCount));
+    const targetShardMB = Math.round(targetShardBytes / (1024 * 1024));
+    const splitCandidates = dataTables.filter(
+      (table) => table.ranges.length > 1 && table.bytes >= targetShardBytes * 2
+    );
+
+    // 先按服务端能力判定：自增锁不是交错模式时，同表并发 INSERT 会被 AUTO-INC 锁串行化，
+    // 切块没有收益，直接退回整表分配；这一步不改变任何导入数据
+    let splittableNames = new Set();
+    if (!entry.probe.caps.parallelSameTable) {
+      send('import:log', {
+        level: 'info',
+        message: t('main.splitSkipLock', { mode: entry.probe.caps.autoincLockMode })
+      });
+    } else if (!splitCandidates.length) {
+      send('import:log', { level: 'info', message: t('main.splitSkipNone', { size: targetShardMB }) });
+    } else {
+      // 候选表还要逐个确认引擎与触发器：非 InnoDB 的并发写只会在表锁上排队，
+      // 带触发器的表并发执行可能竞争；未通过的表保持整表分配，正确性优先
+      const safety = await probeSplitSafeTables(
+        entry.conn,
+        String(payload.connection.database || '').trim(),
+        splitCandidates.map((table) => table.name)
+      );
+      splittableNames = safety.safe;
+
+      const rejected = splitCandidates
+        .filter((table) => !splittableNames.has(table.name))
+        .map((table) => table.name + ' (' + (safety.reasons.get(table.name) || 'unknown') + ')');
+      if (rejected.length) {
+        // 日志只展示前 10 张，避免大 dump 表多时刷屏
+        const shown = rejected.slice(0, 10).join(', ') + (rejected.length > 10 ? ' …' : '');
+        send('import:log', { level: 'info', message: t('main.splitSkipUnsafe', { list: shown }) });
+      }
+    }
+
+    // 可切的表按目标分片字节切开，其余表保持整表；分片与表结构同构，buildPlan 与执行端无需区分
+    const planInput = splittableNames.size
+      ? dataTables.reduce((list, table) => {
+          if (splittableNames.has(table.name)) {
+            list.push.apply(list, splitShards([table], { targetBytes: targetShardBytes }));
+          } else {
+            list.push(table);
+          }
+          return list;
+        }, [])
+      : dataTables;
+
+    const plan = buildPlan(planInput, workerCount).filter((w) => w.tables.length > 0);
     const totalBytes = plan.reduce((sum, w) => sum + w.bytes, 0);
+
+    if (splittableNames.size) {
+      send('import:log', {
+        level: 'info',
+        message: t('main.splitOn', { tables: splittableNames.size, shards: planInput.length })
+      });
+    }
+
     send('import:log', { level: 'info', message: t('main.planDone', { n: plan.length, bytes: totalBytes }) });
 
     const workers = [];
@@ -459,9 +636,36 @@ ipcMain.handle('import:start', async (event, payload) => {
     if (!stopped && options.verify !== false) {
       send('import:log', { level: 'info', message: t('main.verifyStart') });
       send('import:progress', { phase: 'VERIFY' });
-      const verifyConn = await openConnection(payload.connection);
+
+      // 校验只读但每表 COUNT(*) 要走索引扫描，用少量并行连接缩短总时长；
+      // 并发上限压在 4，避免同时扫多张大表挤占目标库缓冲池
+      const verifyConcurrency = Math.max(1, Math.min(4, Number(workerCount) || 1));
+      if (verifyConcurrency > 1) {
+        send('import:log', { level: 'info', message: t('main.verifyParallel', { n: verifyConcurrency }) });
+      }
+
+      const verifyConns = [];
       try {
-        verify = await verifyTables(verifyConn, String(payload.connection.database || '').trim(), dataTables,
+        for (let i = 0; i < verifyConcurrency; i++) {
+          try {
+            verifyConns.push(await openConnection(payload.connection));
+          } catch (err) {
+            // 后续连接建不起来时不再追加，剩余表由已建立的连接完成；一条都没建成才向上抛
+            if (!verifyConns.length) {
+              throw err;
+            }
+            send('import:log', {
+              level: 'warn',
+              message: t('main.verifyConnFailed', { msg: describeError(err) })
+            });
+            break;
+          }
+        }
+
+        verify = await verifyTablesParallel(
+          verifyConns,
+          String(payload.connection.database || '').trim(),
+          dataTables,
           (tableName, index, totalTables) => {
             if (index === totalTables || index % 20 === 0) {
               send('import:log', {
@@ -469,9 +673,16 @@ ipcMain.handle('import:start', async (event, payload) => {
                 message: t('main.verifyProgress', { i: index, n: totalTables, table: tableName })
               });
             }
-          });
+          }
+        );
       } finally {
-        await verifyConn.end();
+        for (const conn of verifyConns) {
+          try {
+            await conn.end();
+          } catch (err) {
+            // 连接可能已断开，关闭失败不影响校验结果回报
+          }
+        }
       }
 
       verify.mismatches.slice(0, 20).forEach((m) => {

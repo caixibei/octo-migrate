@@ -2,6 +2,12 @@ const fs = require('fs');
 
 const CHUNK_SIZE = 4 * 1024 * 1024;
 
+// 每个 worker 的语句流水线窗口：同一连接上连续发起的查询按发起顺序排队执行，
+// 客户端不再为每条语句单独等一次往返。按条数与字节双阈值控制内存：
+// 小语句攒到 64 条一批，大语句（如 1MB 的 extended INSERT）攒到 4MB 提前收批
+const PIPELINE_MAX_STATEMENTS = 64;
+const PIPELINE_MAX_BYTES = 4 * 1024 * 1024;
+
 /**
  * 按块读取流并逐行异步处理。
  *
@@ -19,11 +25,13 @@ async function forEachLine(stream, onLine) {
     const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
     let start = 0;
 
-    for (let i = 0; i < buf.length; i++) {
-      if (buf[i] === 0x0a) {
-        await onLine(buf.toString('utf8', start, i));
-        start = i + 1;
-      }
+    // 与扫描阶段一致，用原生 indexOf 找换行；await onLine 仍在循环内逐行等待，
+    // 保持块级背压不变
+    let newline = buf.indexOf(0x0a, start);
+    while (newline !== -1) {
+      await onLine(buf.toString('utf8', start, newline));
+      start = newline + 1;
+      newline = buf.indexOf(0x0a, start);
     }
 
     carry = start < buf.length ? Buffer.from(buf.subarray(start)) : Buffer.alloc(0);
@@ -159,16 +167,66 @@ async function runDDL(filePath, conn, ranges, hooks) {
 /**
  * 执行一个 worker 负责的分片。
  *
- * <p>数据来源：分片计划中该 worker 的表与数据区间；处理方式：逐表逐区间读取并执行
- * INSERT，按 commitBytes 批量提交；结果去向：写入目标库，已处理字节回传给主进程汇总。</p>
+ * <p>数据来源：分片计划中该 worker 的表与数据区间；处理方式：逐表逐区间读取语句，
+ * 按条数与字节双阈值攒成一批后一次性发到连接上，整批完成再继续读取；按
+ * commitBytes 批量提交；结果去向：写入目标库，已处理字节回传给主进程汇总。</p>
  *
- * <p>停止：语句间检查 shouldStop，跳出后把未提交批 COMMIT，已提交数据保留。</p>
+ * <p>流水线的意义：同一连接上的查询由 mysql2 按 FIFO 排队、按语句顺序执行，
+ * 客户端连续发起后只需等待整批完成，不再为每条语句单独等一次往返。默认的
+ * 1MB extended INSERT 收益有限，逐行 INSERT 的 dump 收益明显。</p>
+ *
+ * <p>停止：语句间检查 shouldStop；已读取并进入当前批的语句仍会执行完再退出，
+ * 停止粒度最粗为一批。退出后把未提交批 COMMIT，已提交数据保留。</p>
  */
 async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
   let processed = 0;
   let inserts = 0;
   let pending = 0;
   let stopped = false;
+  let batch = [];
+  let batchBytes = 0;
+
+  /**
+   * 把当前批语句一次性发到连接上并等待整批完成。
+   *
+   * <p>用 allSettled 而不是 all：每条语句都有错误处理者，某条失败时不会留下
+   * 未处理的 Promise 拒绝；整批执行完后把第一个错误抛给调用方。失败发生时，
+   * 同批已发出的语句仍会执行，这批之后的语句不再发送；未提交数据随连接关闭回滚，
+   * 已提交的批次保留。</p>
+   */
+  async function flushBatch() {
+    if (!batch.length) {
+      return;
+    }
+
+    const statements = batch;
+    const bytes = batchBytes;
+    batch = [];
+    batchBytes = 0;
+
+    const settled = await Promise.allSettled(statements.map((stmt) => conn.query(stmt)));
+    const failure = settled.find((item) => item.status === 'rejected');
+    if (failure) {
+      throw failure.reason;
+    }
+
+    inserts += statements.length;
+    pending += bytes;
+
+    if (pending >= commitBytes) {
+      await conn.query('COMMIT');
+      pending = 0;
+    }
+  }
+
+  // 未达阈值时只入批不等待，读取继续推进；达到阈值才执行并等待，形成块级背压
+  const enqueue = async (stmt) => {
+    batch.push(stmt);
+    batchBytes += Buffer.byteLength(stmt, 'utf8');
+    if (batch.length >= PIPELINE_MAX_STATEMENTS || batchBytes >= PIPELINE_MAX_BYTES) {
+      await flushBatch();
+    }
+  };
 
   for (const table of worker.tables) {
     for (const range of table.ranges) {
@@ -178,14 +236,7 @@ async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
       }
 
       const result = await readRange(filePath, range, async (stmt) => {
-        await conn.query(stmt);
-        inserts += 1;
-        pending += Buffer.byteLength(stmt, 'utf8');
-
-        if (pending >= commitBytes) {
-          await conn.query('COMMIT');
-          pending = 0;
-        }
+        await enqueue(stmt);
       }, {
         shouldStop: hooks.shouldStop,
         onBytes: (rangeBytes) => {
@@ -194,6 +245,9 @@ async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
           }
         }
       });
+
+      // 区间结束先清空批次，避免上一段的语句拖到下一个区间才执行
+      await flushBatch();
 
       processed += range.end - range.start;
 

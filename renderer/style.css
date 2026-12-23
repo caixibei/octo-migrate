@@ -293,7 +293,9 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .ov-stats .good { color: var(--ok); }
 
 .verify-box { margin-top: 12px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
-.verify-h { font-size: 13px; font-weight: 600; color: var(--ink); }
+.verify-h { font-size: 13px; font-weight: 400; color: var(--ink); }
+/* 成功摘要只靠颜色表达语义，不加粗；失败文案仍保持普通文字色 */
+.verify-h.ok { color: var(--ok); }
 .verify-list { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; max-height: 120px; overflow-y: auto; }
 .verify-list .row { display: grid; grid-template-columns: 1fr 90px 90px; font-family: var(--sans); font-size: 11.5px; color: var(--danger); }
 .verify-list .row span:nth-child(2), .verify-list .row span:nth-child(3) { text-align: right; }
