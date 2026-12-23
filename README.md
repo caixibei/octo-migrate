@@ -1,38 +1,92 @@
+<!--
+  OctoMigrate For MySQL — README
+
+  徽章约定：
+  - version / platform 为静态徽章，升级版本或更换平台时手工同步；
+  - stars / forks / issues / release / downloads 由 shields.io 实时读取 caixibei/octo-migrate；
+  - 所有徽章统一使用 flat-square 样式，新增徽章请保持一致。
+-->
+
 <p align="center">
   <img src="build/icon.png" alt="OctoMigrate For MySQL" width="120" height="120">
 </p>
 
-<h1 align="center">OctoMigrate For MySQL</h1>
+<h1 align="center">🦑 OctoMigrate For MySQL</h1>
 
-<p align="center">大 SQL 文件分片并行导入工具</p>
+<p align="center">
+  <b>把数 GB 的 mysqldump 文件拆成均衡分片，多线程并行灌入 MySQL，边导入边核对行数。</b>
+</p>
 
 <p align="center">
   <img alt="version" src="https://img.shields.io/badge/version-0.1.3--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
   <img alt="database" src="https://img.shields.io/badge/database-MySQL-4479A1?style=flat-square&logo=mysql&logoColor=white">
 </p>
 
-<!-- 徽章中的版本号与 package.json 的 version 保持一致，升级版本时同步更新 -->
+<p align="center">
+  <a href="https://github.com/caixibei/octo-migrate"><img alt="stars" src="https://img.shields.io/github/stars/caixibei/octo-migrate?style=flat-square&logo=github&label=stars"></a>
+  <a href="https://github.com/caixibei/octo-migrate/network/members"><img alt="forks" src="https://img.shields.io/github/forks/caixibei/octo-migrate?style=flat-square&logo=github&label=forks"></a>
+  <a href="https://github.com/caixibei/octo-migrate/issues"><img alt="issues" src="https://img.shields.io/github/issues/caixibei/octo-migrate?style=flat-square&logo=github&label=issues"></a>
+  <a href="https://github.com/caixibei/octo-migrate/commits"><img alt="last commit" src="https://img.shields.io/github/last-commit/caixibei/octo-migrate?style=flat-square&logo=git&label=last%20commit"></a>
+  <a href="https://github.com/caixibei/octo-migrate/releases"><img alt="release" src="https://img.shields.io/github/v/release/caixibei/octo-migrate?style=flat-square&include_prereleases&label=release"></a>
+  <a href="https://github.com/caixibei/octo-migrate/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/caixibei/octo-migrate/total?style=flat-square&label=downloads"></a>
+  <a href="https://github.com/caixibei/octo-migrate"><img alt="repo size" src="https://img.shields.io/github/repo-size/caixibei/octo-migrate?style=flat-square&label=repo%20size"></a>
+</p>
 
-## 简介
+<p align="center">
+  <code>#MySQL</code> <code>#SQL-Dump</code> <code>#Parallel-Import</code> <code>#Sharding</code> <code>#Electron</code> <code>#Windows</code> <code>#Data-Migration</code> <code>#MIT</code>
+</p>
 
-OctoMigrate For MySQL 是一款基于 Electron 的 Windows 桌面工具，用于把体积大、单线程执行慢的 MySQL dump（`.sql`）文件拆分为分片后并行导入目标库。主进程面向数 GB 级 dump 场景解析，导入完成后可按表核对行数，降低"导完不知道是否完整"的风险。
+---
 
-## 特性
+## 📑 目录
+
+- [📖 简介](#intro)
+- [✨ 特性](#features)
+- [🔄 工作流程](#workflow)
+- [🚀 快速开始](#quick-start)
+- [📦 打包分发](#dist)
+- [🗂️ 目录结构](#structure)
+- [🔐 权限预设](#grants)
+- [⚠️ 使用须知](#cautions)
+- [🔒 软件说明](#privacy)
+- [🛡️ 免责声明](#disclaimer)
+- [📜 许可证](#license)
+- [💬 反馈与支持](#feedback)
+
+---
+
+<a name="intro"></a>
+## 📖 简介
+
+**OctoMigrate For MySQL** 是一款基于 **Electron** 的 Windows 桌面工具，用于把体积大、单线程执行慢的 MySQL dump（`.sql`）文件拆分为分片后 **并行导入目标库**。
+
+主进程面向 **数 GB 级 dump** 场景解析，导入完成后可按表核对行数，降低「导完不知道是否完整」的风险。
+
+> [!NOTE]
+> 本工具只做一件事：把**你自己提供**的 dump 文件，分片并行导入到**你自己指定**的数据库。不连接任何业务远端服务，不上传文件与库内数据。
+
+---
+
+<a name="features"></a>
+## ✨ 特性
 
 | 能力 | 说明 |
 |---|---|
-| 流式扫描 | 按行扫描 dump 并记录语句在文件中的字节偏移，不把整份文件载入内存 |
-| 均衡分片 | 按表数据字节量以 LPT（最长处理时间优先）近似分配到多个 worker，避免单张大表拖尾 |
-| 并行导入 | 各 worker 按偏移区间独立读取并执行，以块级背压控制内存上限 |
-| 导入校验 | 导入后逐表 `COUNT(*)`，与扫描阶段按 INSERT 元组累计的预期行数比对，输出差异清单 |
-| 连接探测与调优 | 导入前探测服务器，按需应用导入参数，结束后恢复原有全局设置 |
-| 权限预设 | 内置开发/测试、生产运维、生产业务三套权限脚本，按环境最小化授权 |
-| 中英双语 | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`） |
+| ⚡ **流式扫描** | 按行扫描 dump 并记录语句在文件中的字节偏移，不把整份文件载入内存 |
+| 🧩 **均衡分片** | 按表数据字节量以 LPT（最长处理时间优先）近似分配到多个 worker，避免单张大表拖尾 |
+| 🚀 **并行导入** | 各 worker 按偏移区间独立读取并执行，以块级背压控制内存上限 |
+| ✅ **导入校验** | 导入后逐表 `COUNT(*)`，与扫描阶段按 INSERT 元组累计的预期行数比对，输出差异清单 |
+| 🔧 **连接探测与调优** | 导入前探测服务器，按需应用导入参数，结束后恢复原有全局设置 |
+| 🔐 **权限预设** | 内置开发/测试、生产运维、生产业务三套权限脚本，按环境最小化授权 |
+| 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`） |
 
-## 工作流程
+---
+
+<a name="workflow"></a>
+## 🔄 工作流程
 
 ```mermaid
 flowchart LR
@@ -43,27 +97,47 @@ flowchart LR
     E --> F[恢复服务器参数]
 ```
 
-## 快速开始
+---
 
-环境要求：Windows 10/11，Node.js（仅开发运行与打包需要，打包产物为免安装 exe）。
+<a name="quick-start"></a>
+## 🚀 快速开始
+
+**环境要求**：Windows 10/11 与 Node.js（仅开发运行与打包需要，打包产物为免安装/安装包 exe）。
+
+**1️⃣ 安装依赖**
 
 ```powershell
 npm install
 ```
 
+**2️⃣ 启动应用**
+
 ```powershell
 npm start
 ```
 
-## 打包
+---
+
+<a name="dist"></a>
+## 📦 打包分发
 
 ```powershell
 npm run dist
 ```
 
-产物输出到 `dist/`，便携版文件名为 `OctoMigrate-For-MySQL-<version>.exe`。
+产物输出到 `dist/`：
 
-## 目录结构
+| 产物 | 文件名 |
+|---|---|
+| 🎒 便携版 | `OctoMigrate-For-MySQL-{version}-portable.exe` |
+| 📥 安装版（NSIS） | `OctoMigrate-For-MySQL-Setup-{version}.exe` |
+
+发布到 GitHub Releases 后，客户端可通过「检查更新」获取新版本。
+
+---
+
+<a name="structure"></a>
+## 🗂️ 目录结构
 
 | 路径 | 作用 |
 |---|---|
@@ -80,34 +154,81 @@ npm run dist
 | `build/` | 打包资源（应用图标） |
 | `scripts/` | 辅助脚本 |
 
-## 权限预设
+---
+
+<a name="grants"></a>
+## 🔐 权限预设
 
 | 预设 | 适用场景 | 说明 |
 |---|---|---|
-| 开发/测试 | 开发、测试库 | 覆盖建表、导入、清库与补数据所需权限 |
-| 生产运维 | 生产库导入与结构变更 | 含 DDL 权限，供运维账号执行导入 |
-| 生产业务 | 生产库运行期读写 | 仅数据读写，不授予 DDL 权限 |
+| 🧪 开发/测试 | 开发、测试库 | 覆盖建表、导入、清库与补数据所需权限 |
+| 🛠️ 生产运维 | 生产库导入与结构变更 | 含 DDL 权限，供运维账号执行导入 |
+| 👤 生产业务 | 生产库运行期读写 | 仅数据读写，不授予 DDL 权限 |
 
-具体语句由 `electron/importer/grant.js` 生成，请按实际环境审阅后再执行。
+具体语句由 `electron/importer/grant.js` 生成，**请按实际环境审阅后再执行**。
 
-## 注意
+---
 
-- 导入会执行 dump 中的 DDL 与 DML，并可能临时调整服务器参数。请先在测试库验证，并对目标库做好备份。
-- 预期行数按 dump 中 INSERT 语句的元组数累计，通过存储过程、触发器等间接写入的数据不计入预期值，核对结果可能显示差异。
+<a name="cautions"></a>
+## ⚠️ 使用须知
 
-## 软件说明
+> [!WARNING]
+> 导入会执行 dump 中的 **DDL 与 DML**，并可能**临时调整服务器参数**。请先在测试库验证，并对目标库做好**备份**。
+
+- 📌 预期行数按 dump 中 INSERT 语句的元组数累计；通过存储过程、触发器等间接写入的数据不计入预期值，核对结果可能显示差异。
+- 📌 导入期间请勿对同一库并行执行其他大批量写入，避免锁等待与参数冲突。
+- 📌 连接账号仅授予完成本次导入所需的最小权限，用完建议及时回收。
+
+---
+
+<a name="privacy"></a>
+## 🔒 软件说明
 
 OctoMigrate For MySQL 是面向数据库运维与开发人员的本地导入工具，只做一件事：把使用者自行提供的 MySQL dump 文件分片后并行导入使用者指定的目标库。
 
-工具不连接任何业务远端服务，不上传 dump 文件与库内数据，全部解析与写入都在本机与目标库之间完成。唯一的对外网络请求是「检查更新」：它只读取公开的 GitHub Releases 版本信息，不上报任何使用数据。
+| 项目 | 说明 |
+|---|---|
+| 🚫 不上传 dump | 文件解析全部在本机完成 |
+| 🚫 不上传库内数据 | 数据只在本地与目标库之间传输 |
+| 🚫 不收集使用数据 | 无统计、无埋点、无账号体系 |
+| 🔄 唯一对外请求 | 「检查更新」仅读取公开的 GitHub Releases 版本信息 |
 
-## 免责声明
+---
 
-- **本工具仅供合法使用。** 请仅对自己有权访问、有权导入的数据库使用本工具，并确保导入行为符合所在组织的授权流程、数据合规要求与所在地法律法规。
-- 导入会执行 dump 中的 DDL/DML 并可能临时调整目标库的会话与全局参数。请先在测试环境验证，并对目标库做好备份。
-- 使用本工具产生的数据写入、参数变更及由此带来的后果由使用者自行承担；作者不对因使用本工具导致的数据丢失、业务中断或其他损失承担责任。
-- 本项目按 MIT 许可证「按原样」提供，不附带任何明示或暗示的担保。
+<a name="disclaimer"></a>
+## 🛡️ 免责声明
 
-## 许可证
+> [!CAUTION]
+> **下载、安装、运行或使用本软件，即视为你已阅读、理解并同意本免责声明全部内容。如不同意，请立即停止使用并删除本软件。**
+
+- 🧾 **按原样提供**：本软件按 MIT 许可证「按原样（AS IS）」提供，不附带任何明示或暗示的担保，包括但不限于适销性、特定用途适用性与不侵权担保。
+- 🚫 **本人不承担任何风险与责任**：作为本项目的作者，本人**不对使用或无法使用本软件所造成的任何直接、间接、附带、特殊、惩罚性或后果性损失承担责任**，包括但不限于数据丢失、数据损坏、导入失败或导入不完整、业务中断、服务器参数变更、权限误配、安全事件、合规风险与利润损失。
+- ⚖️ **操作风险由使用者自担**：是否备份、是否先在测试库验证、在何种环境对何数据库执行导入，均由使用者自行判断并承担全部后果；本工具不构成任何形式的数据库运维建议。
+- 🔑 **合法使用**：请仅对自己有权访问、有权导入的数据库使用本工具，并确保导入行为符合所在组织的授权流程、数据合规要求与所在地法律法规。因越权访问、越权操作引发的责任由使用者自行承担。
+- 🧩 **第三方组件**：本软件依赖 Electron、mysql2、electron-updater 等开源组件，其行为与缺陷受各自许可证与免责条款约束。
+- 📝 **条款变更**：本免责声明可能随版本更新调整，以仓库中最新的 `README.md` 为准。
+
+---
+
+<a name="license"></a>
+## 📜 许可证
 
 本项目基于 [MIT 许可证](LICENSE) 发布。
+
+<p>
+  <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square&logo=open-source-initiative&logoColor=white"></a>
+  <a href="https://github.com/caixibei/octo-migrate"><img alt="github" src="https://img.shields.io/badge/GitHub-caixibei%2Focto--migrate-181717?style=flat-square&logo=github&logoColor=white"></a>
+</p>
+
+---
+
+<a name="feedback"></a>
+## 💬 反馈与支持
+
+- 🐛 发现缺陷或有功能建议：请提交 [Issue](https://github.com/caixibei/octo-migrate/issues)
+- ⭐ 如果这个工具帮你省下了几个小时的等待，欢迎点个 **Star** 支持一下
+- 🔔 新版本发布会同步到 [Releases](https://github.com/caixibei/octo-migrate/releases)，客户端「检查更新」即可升级
+
+<p align="center">
+  <sub>Made with ❤️ for DBAs &amp; developers · OctoMigrate For MySQL</sub>
+</p>
