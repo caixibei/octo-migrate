@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OctoMigrate For MySQL — 大 SQL 文件分片并行导入工具</title>
+<meta name="description" content="把数 GB 的 mysqldump 拆成均衡分片，多线程并行导入 MySQL，导入后逐表核对行数。Windows 桌面工具，本机解析、不上传文件与库内数据。">
+<meta name="theme-color" content="#0a1220">
+<meta property="og:type" content="website">
+<meta property="og:title" content="OctoMigrate For MySQL">
+<meta property="og:description" content="数 GB 的 mysqldump，拆成均衡分片，多线程并行导入，逐表核对行数。">
+<meta property="og:url" content="https://caixibei.github.io/octo-migrate/">
+<meta property="og:image" content="https://caixibei.github.io/octo-migrate/og.jpg">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.png">
+
+<style>
+  /* 子集化字体：按本页实际用字裁剪，单个字重约 51 KB；TTF 作为旧浏览器回退 */
+  @font-face { font-family:"HOS"; font-weight:400; font-display:swap;
+    src:url("./fonts/HarmonyOS_Sans_SC_Regular.woff2") format("woff2"),
+        url("./fonts/HarmonyOS_Sans_SC_Regular.ttf") format("truetype"); }
+  @font-face { font-family:"HOS"; font-weight:600; font-display:swap;
+    src:url("./fonts/HarmonyOS_Sans_SC_Medium.woff2") format("woff2"),
+        url("./fonts/HarmonyOS_Sans_SC_Medium.ttf") format("truetype"); }
+  @font-face { font-family:"HOS"; font-weight:700; font-display:swap;
+    src:url("./fonts/HarmonyOS_Sans_SC_Bold.woff2") format("woff2"),
+        url("./fonts/HarmonyOS_Sans_SC_Bold.ttf") format("truetype"); }
+
+  :root{
+    --ink:#eaf1fa;
+    --dim:#a3b5ca;
+    --faint:#7b8ea6;
+    --line:rgba(255,255,255,.10);
+    --cyan:#54cbff;
+    --blue:#2b7fff;
+    --teal:#2ee6c5;
+    --mono:"Cascadia Mono","Consolas",ui-monospace,monospace;
+  }
+  *{ box-sizing:border-box; }
+  html{ scroll-behavior:smooth; }
+  body{
+    margin:0; overflow-x:hidden;
+    font-family:"HOS","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+    color:var(--ink); line-height:1.6; -webkit-font-smoothing:antialiased;
+    background:#080e17;
+  }
+  /* 全屏背景：固定层，任何窗口宽度下都铺满，不会出现两侧留黑 */
+  .backdrop{
+    position:fixed; inset:0; z-index:-2;
+    background:
+      radial-gradient(1100px 720px at 8% -12%, rgba(43,127,255,.22), transparent 62%),
+      radial-gradient(900px 620px at 102% 18%, rgba(46,230,197,.11), transparent 60%),
+      radial-gradient(1200px 800px at 50% 118%, rgba(43,127,255,.13), transparent 66%),
+      linear-gradient(180deg,#0c1624 0%,#0a1220 52%,#070d16 100%);
+  }
+  .grid{
+    position:fixed; inset:0; z-index:-1; pointer-events:none;
+    background-image:
+      linear-gradient(rgba(255,255,255,.042) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.042) 1px, transparent 1px);
+    background-size:60px 60px;
+    -webkit-mask-image:radial-gradient(80% 70% at 40% 18%, #000 18%, transparent 96%);
+            mask-image:radial-gradient(80% 70% at 40% 18%, #000 18%, transparent 96%);
+  }
+  .vignette{ position:fixed; inset:0; z-index:-1; pointer-events:none;
+             background:radial-gradient(120% 100% at 50% 40%, transparent 58%, rgba(4,8,14,.5) 100%); }
+
+  .wrap{ width:min(1160px, calc(100% - clamp(36px, 7vw, 112px))); margin:0 auto; }
+
+  /* 可点击元素统一焦点样式 */
+  a{ color:inherit; }
+  a:focus-visible, button:focus-visible{
+    outline:2px solid var(--cyan); outline-offset:3px; border-radius:8px;
+  }
+
+  /* 鼠标跟随光斑：固定层，两层叠加不增加重排 */
+  .pointer-glow{
+    position:fixed; inset:0; z-index:-1; pointer-events:none; opacity:0;
+    transition:opacity .5s ease;
+    background:radial-gradient(520px circle at var(--mx, 50%) var(--my, 42%),
+               rgba(84,203,255,.14), rgba(43,127,255,.06) 42%, transparent 70%);
+  }
+  body.has-pointer .pointer-glow{ opacity:1; }
+
+  /* ---------- 顶部（吸顶，不随页面滚走） ---------- */
+  .sitebar{
+    position:sticky; top:0; z-index:30;
+    background:linear-gradient(180deg, rgba(8,14,23,.86), rgba(8,14,23,.52));
+    backdrop-filter:blur(16px) saturate(140%);
+    -webkit-backdrop-filter:blur(16px) saturate(140%);
+    border-bottom:1px solid transparent;
+    transition:border-color .22s ease, background .22s ease;
+  }
+  .sitebar.is-stuck{
+    background:linear-gradient(180deg, rgba(8,14,23,.94), rgba(8,14,23,.80));
+    border-bottom-color:rgba(255,255,255,.09);
+  }
+  .sitebar .wrap{ padding:clamp(12px, 2vw, 20px) 0; }
+  .bar{ display:flex; align-items:center; justify-content:space-between; gap:12px 16px; flex-wrap:wrap; }
+  .brand{ display:inline-flex; align-items:center; gap:13px; text-decoration:none; }
+  .mark{ width:48px; height:48px; border-radius:13px; display:grid; place-items:center; flex:0 0 auto;
+         background:linear-gradient(160deg, rgba(84,203,255,.16), rgba(43,127,255,.06));
+         border:1px solid rgba(84,203,255,.26);
+         box-shadow:0 8px 24px rgba(20,80,180,.26), inset 0 1px 0 rgba(255,255,255,.14);
+         transition:transform .2s ease, box-shadow .2s ease; }
+  .brand:hover .mark{ transform:translateY(-1px); box-shadow:0 12px 30px rgba(20,80,180,.38), inset 0 1px 0 rgba(255,255,255,.18); }
+  .mark svg{ width:32px; height:32px; display:block; }
+  .word{ display:block; font-size:21px; font-weight:700; line-height:1; letter-spacing:-.01em; }
+  .word span{ color:var(--cyan); }
+  .tagline{ display:block; margin-top:6px; font-size:9.5px; letter-spacing:.32em; color:var(--faint); font-weight:600; }
+
+  .nav{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+  .pill{ display:inline-flex; align-items:center; gap:7px; padding:7px 12px; border-radius:999px;
+         border:1px solid var(--line); background:rgba(255,255,255,.04);
+         font-size:12px; color:#b9c9dc; text-decoration:none; white-space:nowrap;
+         transition:border-color .18s ease, color .18s ease, background .18s ease; }
+  a.pill:hover{ border-color:rgba(84,203,255,.5); color:#e6f6ff; background:rgba(84,203,255,.10); }
+  .pill.hot{ border-color:rgba(84,203,255,.35); color:#d8ecff;
+             background:linear-gradient(180deg, rgba(43,127,255,.22), rgba(43,127,255,.08)); }
+  .dotlive{ width:6px; height:6px; border-radius:50%; background:var(--teal);
+            box-shadow:0 0 9px rgba(46,230,197,.9); }
+  .pill svg{ width:13px; height:13px; }
+
+  /* ---------- 主区 ---------- */
+  .hero{ display:grid; grid-template-columns:minmax(0,1.04fr) minmax(0,.96fr);
+         gap:clamp(24px, 4vw, 56px); align-items:center;
+         padding:clamp(30px, 5vw, 62px) 0 clamp(24px, 4vw, 44px); }
+
+  .eyebrow{ display:flex; align-items:center; gap:11px; margin:0 0 16px;
+            font-size:10.5px; letter-spacing:.24em; color:var(--faint); font-weight:600; }
+  .eyebrow .line{ width:28px; height:1px; background:linear-gradient(90deg,var(--cyan),transparent); }
+
+  h1{ margin:0; font-size:clamp(32px, 4.6vw, 54px); line-height:1.16;
+      font-weight:700; letter-spacing:-.028em; }
+  h1 .l1, h1 .l2{ color:#f4f8fd; }
+  h1 .l3{ background:linear-gradient(96deg,#7fd4ff 0%,#4f9dff 44%,#2ee6c5 100%);
+          -webkit-background-clip:text; background-clip:text; color:transparent; }
+  h1 em{ font-style:normal; font-family:var(--mono); font-size:.82em; letter-spacing:-.035em; }
+
+  .lede{ margin:clamp(16px,2.2vw,24px) 0 0; max-width:580px; text-wrap:pretty;
+         font-size:clamp(14px,1.2vw,15.5px); line-height:1.9; color:var(--dim); }
+  .lede b{ color:#dcebfb; font-weight:600; }
+
+  .cta{ display:flex; flex-wrap:wrap; gap:12px; margin-top:clamp(22px,3vw,32px); }
+  .btn{ display:inline-flex; align-items:center; gap:9px; padding:12px 20px; border-radius:11px;
+        font-size:14px; font-weight:600; text-decoration:none; white-space:nowrap;
+        transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease, background .18s ease; }
+  .btn svg{ width:15px; height:15px; }
+  .btn.primary{ color:#fff; border:1px solid rgba(120,190,255,.5);
+                background:linear-gradient(180deg,#3b8bff,#1f6feb);
+                box-shadow:0 12px 28px rgba(31,111,235,.34); }
+  .btn.primary:hover{ transform:translateY(-1px); box-shadow:0 16px 34px rgba(31,111,235,.45); }
+  .btn.ghost{ color:#cfe0f2; border:1px solid var(--line); background:rgba(255,255,255,.045); }
+  .btn.ghost:hover{ border-color:rgba(84,203,255,.45); background:rgba(84,203,255,.09); }
+
+  .subline{ margin:clamp(14px,2vw,20px) 0 0; font-family:var(--mono);
+            font-size:12.5px; color:var(--faint); letter-spacing:.01em; }
+  .subline a{ color:#9fb4cb; text-decoration:none; border-bottom:1px solid rgba(159,180,203,.32); }
+  .subline a:hover{ color:#d7e8fa; border-bottom-color:rgba(84,203,255,.7); }
+
+  .figure{ position:relative; width:100%; }
+  .figure svg{ display:block; width:100%; height:auto; }
+
+  /* 传输流光：沿分片连线滚动的短划，底层静态线保留作「轨道」 */
+  .fline path{
+    stroke:#a8e8ff; stroke-width:2; stroke-linecap:round;
+    stroke-dasharray:6 29; animation:dashflow 2.6s linear infinite;
+    filter:url(#softGlow);
+  }
+  .fline.teal path{ stroke:#7df3dd; }
+  .fline path:nth-child(2){ animation-delay:-.52s; }
+  .fline path:nth-child(3){ animation-delay:-1.04s; }
+  .fline path:nth-child(4){ animation-delay:-1.56s; }
+  .fline path:nth-child(5){ animation-delay:-2.08s; }
+  @keyframes dashflow{ to{ stroke-dashoffset:-35; } }
+
+  /* 窄屏步骤列表（替代图形，保证可读） */
+  .steps{ display:none; margin:0; padding:0; list-style:none; }
+  .steps li{ display:flex; gap:12px; padding:12px 0; border-bottom:1px solid rgba(255,255,255,.07); }
+  .steps li:last-child{ border-bottom:none; }
+  .steps .n{ flex:0 0 22px; height:22px; border-radius:50%; display:grid; place-items:center;
+             font-size:11px; font-weight:700; color:#0a1220; background:var(--cyan); }
+  .steps .t{ display:block; font-size:14px; font-weight:600; color:#e7f1fc; }
+  .steps .d{ display:block; margin-top:3px; font-size:12.5px; line-height:1.6; color:var(--faint); }
+
+  /* ---------- 能力卡 ---------- */
+  .features{ display:grid; grid-template-columns:repeat(2, minmax(0,1fr));
+             gap:clamp(12px,1.6vw,18px); padding:clamp(20px,3vw,36px) 0 0; }
+  .card{ display:flex; gap:15px; padding:clamp(16px,1.8vw,22px);
+         border-radius:16px; border:1px solid var(--line);
+         background:linear-gradient(160deg, rgba(255,255,255,.055), rgba(255,255,255,.018));
+         box-shadow:inset 0 1px 0 rgba(255,255,255,.06); }
+  .card .ico{ flex:0 0 42px; height:42px; border-radius:12px; display:grid; place-items:center;
+              background:rgba(43,127,255,.14); border:1px solid rgba(84,203,255,.22); color:#9ad9ff; }
+  .card .ico.teal{ background:rgba(46,230,197,.10); border-color:rgba(46,230,197,.22); color:#8ff2dd; }
+  .card .ico svg{ width:21px; height:21px; }
+  .card h2{ margin:0; font-size:15.5px; font-weight:600; letter-spacing:.01em; color:#eef5ff; }
+  .card p{ margin:6px 0 0; font-size:13px; line-height:1.66; color:#8fa2b9; }
+  .card code{ font-family:var(--mono); font-size:12px; color:#a8d8ff; }
+
+  /* ---------- 隐私条 ---------- */
+  .trust{ display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr));
+          align-items:center; gap:14px 26px;
+          margin-top:clamp(22px,3.4vw,40px); padding:clamp(16px,2vw,22px) 2px;
+          border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  .trust .item{ display:flex; align-items:center; gap:9px; font-size:12.5px; color:#9fb2c8; }
+  .trust .item svg{ width:15px; height:15px; flex:0 0 auto; color:var(--teal); }
+  .trust .item b{ color:#dbe8f7; font-weight:600; }
+
+  /* ---------- 页脚 ---------- */
+  footer{ padding:clamp(24px,3.4vw,40px) 0 clamp(26px,3vw,44px); }
+  .foot-top{ display:flex; flex-wrap:wrap; gap:18px 32px; align-items:flex-end; justify-content:space-between; }
+  .repo .k{ font-size:9.5px; letter-spacing:.3em; color:var(--faint); font-weight:600; }
+  .repo .v{ display:inline-block; margin-top:8px; font-family:var(--mono); font-size:clamp(15px,1.5vw,18px);
+            color:#e6f2ff; text-decoration:none; border-bottom:1px solid rgba(84,203,255,.35); }
+  .repo .v:hover{ color:#fff; border-bottom-color:var(--cyan); }
+  .repo .v span{ color:var(--cyan); }
+  .links{ display:flex; flex-wrap:wrap; gap:8px 18px; font-size:12.5px; }
+  .links a{ color:#9fb2c8; text-decoration:none; border-bottom:1px solid transparent; }
+  .links a:hover{ color:#dcebfb; border-bottom-color:rgba(84,203,255,.6); }
+  .foot-bottom{ display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between;
+                margin-top:clamp(18px,2.4vw,28px); font-size:11.5px; color:#66798f; letter-spacing:.03em; }
+
+  /* ---------- 断点 ---------- */
+  @media (max-width: 980px){
+    .hero{ grid-template-columns:1fr; }
+    .figure{ max-width:600px; margin:8px auto 0; }
+  }
+  @media (max-width: 980px){
+    .trust{ grid-template-columns:repeat(2, minmax(0,1fr)); }
+  }
+  @media (max-width: 640px){
+    .trust{ grid-template-columns:1fr; }
+    .bar{ align-items:flex-start; }
+    .nav{ width:100%; justify-content:flex-start; }
+    .eyebrow{ font-size:9px; letter-spacing:.16em; }
+  }
+  @media (max-width: 720px){
+    .figure{ display:none; }
+    .steps{ display:block; margin-top:clamp(18px,4vw,26px); }
+    .features{ grid-template-columns:1fr; }
+    .nav .pill.win{ display:none; }
+    .lede{ font-size:14px; }
+    .btn{ padding:11px 16px; font-size:13.5px; }
+  }
+  @media (max-width: 420px){
+    .word{ font-size:19px; }
+    .mark{ width:42px; height:42px; border-radius:12px; }
+    .mark svg{ width:28px; height:28px; }
+  }
+  @media (prefers-reduced-motion: reduce){
+    *{ transition:none !important; animation:none !important; scroll-behavior:auto !important; }
+    .fline{ display:none; }
+  }
+</style>
+</head>
+<body>
+<div class="backdrop"></div>
+<div class="grid"></div>
+<div class="vignette"></div>
+<div class="pointer-glow" aria-hidden="true"></div>
+
+<header class="sitebar">
+  <div class="wrap">
+    <div class="bar">
+      <a class="brand" href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">
+        <span class="mark">
+          <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <defs><linearGradient id="mg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#9fe3ff"/><stop offset="0.55" stop-color="#54cbff"/><stop offset="1" stop-color="#2ee6c5"/>
+            </linearGradient></defs>
+            <g fill="url(#mg)">
+              <circle cx="400.9" cy="317.8" r="52.7"/><circle cx="622.4" cy="317.8" r="52.7"/>
+              <path d="M852.35 744.51c-17.47 0-31.65-14.18-31.65-31.65V372.25c0-170.35-138.6-308.95-309.05-308.95-71 0-140.39 24.96-195.51 70.3-13.48 11.08-33.45 9.19-44.54-4.39-11.08-13.48-9.19-33.45 4.39-44.53 66.4-54.62 150.08-84.68 235.65-84.68 205.3 0 372.25 166.96 372.25 372.25v340.6c.1 17.48-14.08 31.66-31.55 31.66zM171.05 744.51c-17.47 0-31.65-14.18-31.65-31.65V372.25c0-60.81 15.18-121.32 43.94-174.84 8.29-15.38 27.46-21.17 42.84-12.98 15.38 8.29 21.17 27.46 12.98 42.84-23.77 44.43-36.45 94.56-36.45 144.99v340.6c0 17.47-14.18 31.65-31.65 31.65z"/>
+              <path d="M178.74 961.29c-98.56 0-178.74-80.18-178.74-178.74V635.47c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v147.08c0 63.61 51.82 115.43 115.43 115.43 17.47 0 31.65 14.18 31.65 31.65s-14.18 31.65-31.65 31.65zM281.59 919.15c-8.19 0-16.38-3.2-22.57-9.49-12.28-12.48-12.08-32.55.4-44.73 22.37-21.97 34.75-51.22 34.75-82.28V635.47c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v147.08c0 48.23-19.07 93.46-53.72 127.51-6.09 5.99-14.18 9.09-22.17 9.09zM844.56 961.29c-98.56 0-178.74-80.18-178.74-178.74V635.47c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v147.08c0 63.61 51.82 115.43 115.43 115.43s115.43-51.82 115.43-115.43V635.47c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v147.08c0 98.56-80.18 178.74-178.74 178.74zM511.65 945.81c-17.47 0-31.65-14.18-31.65-31.65V619.99c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v294.17c0 17.47-14.18 31.65-31.65 31.65z"/>
+            </g>
+          </svg>
+        </span>
+        <span>
+          <span class="word">Octo<span>Migrate</span></span>
+          <span class="tagline">FOR MYSQL</span>
+        </span>
+      </a>
+
+      <nav class="nav" aria-label="版本与仓库">
+        <a class="pill hot" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">
+          <i class="dotlive"></i>v0.1.3-beta
+        </a>
+        <a class="pill" href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.1.68-.22.68-.49v-1.7c-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.86.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.36 9.36 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9v2.82c0 .27.18.6.69.49A10.25 10.25 0 0 0 22 12.25C22 6.58 17.52 2 12 2z"/></svg>
+          GitHub
+        </a>
+        <a class="pill" href="https://github.com/caixibei/octo-migrate/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+        <span class="pill win">Windows 10 / 11</span>
+      </nav>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow"><span class="line"></span>MYSQL DUMP · SHARDING · PARALLEL IMPORT</p>
+        <h1>
+          <span class="l1">数 GB 的 <em>mysqldump</em>，</span><br>
+          <span class="l2">拆成均衡分片，</span><br>
+          <span class="l3">多线程并行灌进去。</span>
+        </h1>
+        <p class="lede">
+          流式扫描 dump，记录每条语句的字节偏移与每张表的预期行数；再按<b>表数据字节量</b>做 LPT
+          近似均衡分配，多个 worker 按区间独立读取执行；导入后逐表 <b>COUNT(*)</b>
+          与预期行数比对，差异清单直接给出。
+        </p>
+        <div class="cta">
+          <a class="btn primary" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">
+            下载最新版本
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>
+          </a>
+          <a class="btn ghost" href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">
+            在 GitHub 查看源码
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>
+          </a>
+        </div>
+        <p class="subline">
+          <a href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">github.com/caixibei/octo-migrate</a>
+          · MIT · 免安装便携版 + NSIS 安装包
+        </p>
+      </div>
+
+      <div class="figure">
+        <svg viewBox="0 58 546 322" xmlns="http://www.w3.org/2000/svg" role="img"
+             aria-label="示意图：dump.sql 经流式扫描拆成五个均衡分片，并行导入 MySQL，最后核对行数">
+          <defs>
+            <linearGradient id="lcard" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#182438"/><stop offset="1" stop-color="#0e1826"/>
+            </linearGradient>
+            <linearGradient id="llane" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#1d5fd0"/><stop offset=".55" stop-color="#2b8ff0"/><stop offset="1" stop-color="#54cbff"/>
+            </linearGradient>
+            <linearGradient id="lcyl" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#0f766e"/><stop offset="1" stop-color="#0a3f47"/>
+            </linearGradient>
+            <radialGradient id="lglowB" cx=".5" cy=".5" r=".5">
+              <stop offset="0" stop-color="#2b7fff" stop-opacity=".32"/><stop offset="1" stop-color="#2b7fff" stop-opacity="0"/>
+            </radialGradient>
+            <radialGradient id="lglowT" cx=".5" cy=".5" r=".5">
+              <stop offset="0" stop-color="#2ee6c5" stop-opacity=".30"/><stop offset="1" stop-color="#2ee6c5" stop-opacity="0"/>
+            </radialGradient>
+            <!-- 流光线的柔光，避免短划过硬 -->
+            <filter id="softGlow" x="-60%" y="-60%" width="220%" height="220%">
+              <feGaussianBlur stdDeviation="2.4" result="b"/>
+              <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+            </filter>
+          </defs>
+
+          <ellipse cx="330" cy="210" rx="240" ry="150" fill="url(#lglowB)" opacity=".5"/>
+          <ellipse cx="470" cy="205" rx="110" ry="130" fill="url(#lglowT)" opacity=".8"/>
+
+          <rect x="8" y="88" width="118" height="232" rx="13" fill="url(#lcard)" stroke="rgba(140,190,255,.30)" stroke-width="1.1"/>
+          <rect x="21" y="102" width="92" height="23" rx="6" fill="rgba(84,203,255,.12)" stroke="rgba(84,203,255,.28)"/>
+          <text x="30" y="118" font-family="Cascadia Mono, Consolas, monospace" font-size="10.5" fill="#bfe8ff">dump.sql</text>
+          <text x="21" y="144" font-size="9.5" fill="#7d93ab" letter-spacing=".04em">数 GB · 单文件</text>
+
+          <g fill="#3b5878">
+            <rect x="21" y="158" width="74" height="3.4" rx="1.7"/>
+            <rect x="21" y="168" width="92" height="3.4" rx="1.7"/>
+            <rect x="21" y="178" width="60" height="3.4" rx="1.7"/>
+            <rect x="21" y="188" width="86" height="3.4" rx="1.7"/>
+            <rect x="21" y="198" width="46" height="3.4" rx="1.7"/>
+            <rect x="21" y="208" width="90" height="3.4" rx="1.7"/>
+            <rect x="21" y="218" width="68" height="3.4" rx="1.7"/>
+            <rect x="21" y="228" width="84" height="3.4" rx="1.7"/>
+            <rect x="21" y="238" width="52" height="3.4" rx="1.7"/>
+            <rect x="21" y="248" width="88" height="3.4" rx="1.7"/>
+          </g>
+          <rect x="14" y="212" width="106" height="2" rx="1" fill="#54cbff" opacity=".9"/>
+          <rect x="14" y="205" width="106" height="15" rx="5" fill="#54cbff" opacity=".07"/>
+
+          <text x="21" y="278" font-family="Cascadia Mono, Consolas, monospace" font-size="9" fill="#6f88a3">INSERT × N</text>
+          <text x="21" y="294" font-size="9.5" fill="#87a0b9">累计 → 预期行数</text>
+
+          <g fill="none" stroke="#54cbff" stroke-opacity=".42" stroke-width="1.2">
+            <path d="M126 206 C 176 206, 182 124, 202 124"/>
+            <path d="M126 206 C 176 206, 182 164, 202 164"/>
+            <path d="M126 206 C 176 206, 182 202, 202 202"/>
+            <path d="M126 206 C 176 206, 182 242, 202 242"/>
+            <path d="M126 206 C 176 206, 182 282, 202 282"/>
+          </g>
+          <g class="fline" fill="none">
+            <path d="M126 206 C 176 206, 182 124, 202 124"/>
+            <path d="M126 206 C 176 206, 182 164, 202 164"/>
+            <path d="M126 206 C 176 206, 182 202, 202 202"/>
+            <path d="M126 206 C 176 206, 182 242, 202 242"/>
+            <path d="M126 206 C 176 206, 182 282, 202 282"/>
+          </g>
+          <circle cx="126" cy="206" r="3.4" fill="#54cbff"/>
+          <circle cx="126" cy="206" r="7.5" fill="#54cbff" opacity=".22"/>
+
+          <g>
+            <rect x="202" y="114" width="186" height="20" rx="6" fill="url(#llane)" opacity=".93"/>
+            <rect x="202" y="154" width="186" height="20" rx="6" fill="url(#llane)" opacity=".87"/>
+            <rect x="202" y="194" width="186" height="20" rx="6" fill="url(#llane)" opacity=".81"/>
+            <rect x="202" y="234" width="186" height="20" rx="6" fill="url(#llane)" opacity=".75"/>
+            <rect x="202" y="274" width="186" height="20" rx="6" fill="url(#llane)" opacity=".69"/>
+            <g fill="#08131f" opacity=".55">
+              <rect x="288" y="114" width="1.8" height="20"/><rect x="352" y="114" width="1.8" height="20"/>
+              <rect x="262" y="154" width="1.8" height="20"/><rect x="336" y="154" width="1.8" height="20"/>
+              <rect x="300" y="194" width="1.8" height="20"/><rect x="366" y="194" width="1.8" height="20"/>
+              <rect x="272" y="234" width="1.8" height="20"/><rect x="344" y="234" width="1.8" height="20"/>
+              <rect x="292" y="274" width="1.8" height="20"/><rect x="360" y="274" width="1.8" height="20"/>
+            </g>
+            <g font-family="Cascadia Mono, Consolas, monospace" font-size="9.5" fill="#eaf6ff" fill-opacity=".9" font-weight="700">
+              <text x="212" y="128">W1</text><text x="212" y="168">W2</text><text x="212" y="208">W3</text>
+              <text x="212" y="248">W4</text><text x="212" y="288">W5</text>
+            </g>
+          </g>
+
+          <g fill="none" stroke="#2ee6c5" stroke-opacity=".42" stroke-width="1.2">
+            <path d="M388 124 C 402 124, 406 204, 420 204"/>
+            <path d="M388 164 C 402 164, 406 204, 420 204"/>
+            <path d="M388 204 C 400 204, 408 204, 420 204"/>
+            <path d="M388 244 C 402 244, 406 204, 420 204"/>
+            <path d="M388 284 C 402 284, 406 204, 420 204"/>
+          </g>
+          <g class="fline teal" fill="none">
+            <path d="M388 124 C 402 124, 406 204, 420 204"/>
+            <path d="M388 164 C 402 164, 406 204, 420 204"/>
+            <path d="M388 204 C 400 204, 408 204, 420 204"/>
+            <path d="M388 244 C 402 244, 406 204, 420 204"/>
+            <path d="M388 284 C 402 284, 406 204, 420 204"/>
+          </g>
+
+          <!-- 柱体、徽章、标注整体上移 24：柱体几何中心原为 y=228，比五条分片的中线 204 低 24，导致汇入箭头打在柱体上半部 -->
+          <g transform="translate(0 -24)">
+            <path d="M418 152 v 152 a 52 18 0 0 0 104 0 V 152" fill="url(#lcyl)" opacity=".92"
+                  stroke="rgba(46,230,197,.55)" stroke-width="1.1"/>
+            <ellipse cx="470" cy="152" rx="52" ry="18" fill="#0e5e63" stroke="rgba(46,230,197,.75)" stroke-width="1.1"/>
+            <ellipse cx="470" cy="152" rx="52" ry="18" fill="url(#lglowT)" opacity=".35"/>
+            <g stroke="rgba(46,230,197,.32)" stroke-width=".9" fill="none">
+              <path d="M421 184 a 49 16 0 0 0 98 0"/>
+              <path d="M421 212 a 49 16 0 0 0 98 0"/>
+              <path d="M421 240 a 49 16 0 0 0 98 0"/>
+            </g>
+            <text x="470" y="342" text-anchor="middle" font-size="12.5" font-weight="700" fill="#d6fbf3" letter-spacing=".08em">MySQL</text>
+            <text x="470" y="360" text-anchor="middle" font-size="9.5" fill="#7fe9d6" letter-spacing=".08em">行数一致</text>
+
+            <g transform="translate(518 292)">
+              <circle r="18" fill="#0d2a2b" stroke="#2ee6c5" stroke-width="1.4"/>
+              <circle r="18" fill="url(#lglowT)" opacity=".45"/>
+              <path d="M-6.5 0 l 4.7 5.2 l 9 -9.5" fill="none" stroke="#4ff3d6" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+          </g>
+          <!-- 汇入点：五条分片线收在桶身左缘并压一层节点；节点画在柱体之后，才不会被柱体填充盖住 -->
+          <circle cx="420" cy="204" r="8" fill="url(#lglowT)" opacity=".9"/>
+          <circle cx="420" cy="204" r="3.4" fill="#8ff7e6"/>
+        </svg>
+      </div>
+
+      <ul class="steps">
+        <li><span class="n">1</span><span><span class="t">流式扫描</span><span class="d">记录语句偏移与每张表的预期行数，不载入整份文件</span></span></li>
+        <li><span class="n">2</span><span><span class="t">均衡分片</span><span class="d">按表字节量做 LPT 近似分配，避免单张大表拖尾</span></span></li>
+        <li><span class="n">3</span><span><span class="t">并行导入</span><span class="d">各 worker 按区间独立执行，块级背压控制内存</span></span></li>
+        <li><span class="n">4</span><span><span class="t">行数核对</span><span class="d">逐表 COUNT(*) 对比预期，输出差异清单</span></span></li>
+      </ul>
+    </section>
+
+    <section class="features" aria-label="核心能力">
+      <article class="card">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg></span>
+        <div>
+          <h2>数 GB dump 也能扛</h2>
+          <p>按行扫描并记录字节偏移，主进程不把整份 .sql 读进内存，大文件同样稳定推进。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>
+        <div>
+          <h2>分片不是简单均分</h2>
+          <p>按表数据字节量做 LPT 近似分配，让各 worker 的收尾时间更接近。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico teal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9"/><path d="M4 12h13"/><path d="M4 17h7"/><path d="m15 15 2 2 4-4"/></svg></span>
+        <div>
+          <h2>导完知道完不完整</h2>
+          <p>导入后逐表 <code>COUNT(*)</code> 与扫描阶段累计的预期行数比对，差异清单直接给出。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico teal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg></span>
+        <div>
+          <h2>连接调优后可恢复</h2>
+          <p>导入前探测服务器、按需应用会话与全局参数，结束后恢复原设置，并附三套最小权限预设。</p>
+        </div>
+      </article>
+    </section>
+
+    <section class="trust" aria-label="隐私说明">
+      <span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6l-7-3z"/></svg><b>本机解析</b>dump 与数据不出本地</span>
+      <span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><rect x="4" y="17" width="16" height="4" rx="1.5"/></svg><b>不收集</b>使用数据，无埋点无账号</span>
+      <span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M20 12a8 8 0 0 1-14 5"/><path d="M18 3v4h-4"/><path d="M6 21v-4h4"/></svg><b>唯一外联</b>仅检查更新读取 Releases</span>
+      <span class="item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 8-3 8 3-8 3-8-3z"/><path d="M4 6v9l8 4 8-4V6"/></svg><b>便携 + 安装包</b>双分发，MIT 开源</span>
+    </section>
+
+    <footer>
+      <div class="foot-top">
+        <div class="repo">
+          <div class="k">开源地址</div>
+          <a class="v" href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">github.com/<span>caixibei</span>/octo-migrate</a>
+        </div>
+        <nav class="links" aria-label="页脚链接">
+          <a href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/caixibei/octo-migrate/issues" target="_blank" rel="noopener">Issues</a>
+          <a href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">Star</a>
+          <a href="https://github.com/caixibei/octo-migrate/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+        </nav>
+      </div>
+      <div class="foot-bottom">
+        <span>OctoMigrate For MySQL · v0.1.3-beta · MIT</span>
+        <span>Made for DBAs &amp; developers</span>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<script>
+  // 鼠标跟随光斑：仅指针精确设备启用，rAF 合并写样式，避免逐次触发重排
+  (function () {
+    var root = document.documentElement, raf = 0, px = 0, py = 0;
+    if (!window.matchMedia || !window.matchMedia('(hover:hover) and (pointer:fine)').matches) return;
+    window.addEventListener('pointermove', function (e) {
+      px = e.clientX; py = e.clientY;
+      if (raf) return;
+      raf = requestAnimationFrame(function () {
+        root.style.setProperty('--mx', px + 'px');
+        root.style.setProperty('--my', py + 'px');
+        document.body.classList.add('has-pointer');
+        raf = 0;
+      });
+    }, { passive: true });
+  })();
+
+  // 吸顶栏：页面滚动后加深底色与分隔线，未滚动时保持通透
+  (function () {
+    var bar = document.querySelector('.sitebar');
+    if (!bar) return;
+    var sync = function () { bar.classList.toggle('is-stuck', window.scrollY > 6); };
+    sync();
+    window.addEventListener('scroll', sync, { passive: true });
+  })();
+</script>
+</body>
+</html>
