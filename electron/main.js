@@ -8,13 +8,19 @@ const {
   probeSplitSafeTables,
   createImportConnection,
   applyAggressive,
-  restoreGlobals
+  restoreGlobals,
+  listSchemas,
+  previewReset,
+  resetDatabase,
+  runPostScript
 } = require('./importer/mysql');
 const { runDDL, runWorkerSlice } = require('./importer/runner');
 const { buildPlan, splitShards } = require('./importer/planner');
 const scanCacheStore = require('./importer/scan-cache');
 const { verifyTablesParallel } = require('./importer/verify');
 const { buildGrantSql, PRESETS } = require('./importer/grant');
+const { checkEnvironment } = require('./importer/env-check');
+const { checkScript } = require('./importer/script-check');
 const i18n = require('./i18n');
 const updater = require('./updater');
 // 关于弹窗展示的简介直接取自 package.json，避免文案在两处维护
@@ -390,11 +396,62 @@ ipcMain.handle('import:start', async (event, payload) => {
     const workerCount = Math.max(1, Math.min(16, Number(options.workerCount) || 1));
     const commitBytes = (Number(options.commitMB) || 100) * 1024 * 1024;
 
+    // 自定义脚本先校验授权与内容：未确认或含客户端命令时不做任何后续写操作，直接取消
+    const postScriptText = String(options.postScript || '').trim();
+    if (postScriptText && !options.postScriptAuthorized) {
+      return { ok: false, message: t('main.postScriptNoAuth') };
+    }
+    if (postScriptText) {
+      const scriptCheck = checkScript(postScriptText);
+      if (!scriptCheck.ok) {
+        return { ok: false, message: scriptBlockMessage(scriptCheck) };
+      }
+    }
+
+    // 导入前删除所选数据库：语句在服务端重新枚举生成，渲染层的预览文本不参与执行；
+    // 未获得确认时直接取消，避免把「勾选」当成授权
+    if (options.resetDb) {
+      if (!options.resetAuthorized) {
+        return { ok: false, message: t('main.resetNoAuth') };
+      }
+      const reset = await resetDatabase(payload.connection, {
+        databases: Array.isArray(options.resetDbs) ? options.resetDbs : [],
+        revoke: options.resetRevoke !== false
+      });
+      if (reset.skipped.length) {
+        send('import:log', {
+          level: 'info',
+          message: t('main.resetSkipped', { names: reset.skipped.join('，') })
+        });
+      }
+      if (reset.dropped) {
+        const names = reset.databases.filter((name) => reset.skipped.indexOf(name) < 0);
+        send('import:log', {
+          level: 'info',
+          message: t('main.resetDone', {
+            n: reset.dropped,
+            names: names.slice(0, 5).join('，') + (names.length > 5 ? ' …' : ''),
+            grants: reset.grantees.length,
+            tables: reset.tableGrants.length
+          })
+        });
+      }
+      reset.warnings.forEach((item) => {
+        send('import:log', { level: 'warn', message: t(item.key, item.params) });
+      });
+    }
+
     const entry = await createImportConnection(payload.connection);
     connections.push(entry.conn);
     globalConn = entry.conn;
     entry.info.forEach((item) => send('import:log', { level: 'info', message: t(item.key, item.params) }));
     entry.warnings.forEach((item) => send('import:log', { level: 'warn', message: t(item.key, item.params) }));
+
+    // 源/目标实例配置差异：dump 只带数据不带实例配置，这里把会影响运行结果的目标端
+    // 配置（sql_mode、大小写规则、时区等）摆到日志里，只提示不阻断
+    checkEnvironment(scan.source, entry.probe, scan.caseCollisions).forEach((item) => {
+      send('import:log', { level: item.level, message: t(item.key, item.params) });
+    });
 
     // 目标库账号准备：仅在用户勾选并确认后执行 DCL，语句由 grant 模块重新生成，
     // 渲染层传来的预览文本不参与执行；失败直接终止导入，避免用户误以为账号已就绪
@@ -646,6 +703,8 @@ ipcMain.handle('import:start', async (event, payload) => {
     const stopped = results.some((r) => r.stopped);
 
     let verify = null;
+    // 自定义脚本的执行结果单独回报：数据已经导入完成，脚本失败不改变导入结论
+    let postScript = null;
     if (!stopped && options.verify !== false) {
       send('import:log', { level: 'info', message: t('main.verifyStart') });
       send('import:progress', { phase: 'VERIFY' });
@@ -720,6 +779,30 @@ ipcMain.handle('import:start', async (event, payload) => {
       }
     }
 
+    // 导入后自定义脚本：被停止的导入不执行——数据只有一半，脚本会作用在半截数据上；
+    // 与导入结果分开回报，脚本失败只记错误日志，不推翻已完成的导入
+    if (postScriptText) {
+      if (stopped) {
+        postScript = { ok: false, message: t('main.postScriptStopped') };
+        send('import:log', { level: 'warn', message: t('main.postScriptStopped') });
+      } else {
+        try {
+          const scriptResult = await runPostScript(
+            payload.connection, payload.connection.database, postScriptText
+          );
+          postScript = { ok: true, statements: scriptResult.statements };
+          send('import:log', {
+            level: 'ok',
+            message: t('main.postScriptDone', { n: scriptResult.statements })
+          });
+        } catch (err) {
+          const message = describeError(err);
+          postScript = { ok: false, message };
+          send('import:log', { level: 'error', message: t('main.postScriptFailed', { msg: message }) });
+        }
+      }
+    }
+
     await restoreIfNeeded();
     await closeAll(true);
 
@@ -730,6 +813,7 @@ ipcMain.handle('import:start', async (event, payload) => {
       insertedBytes: totalBytes,
       stopped,
       verify,
+      postScript,
       durationMs: Date.now() - importStartedAt,
       workers: workerTimings
     };
@@ -816,6 +900,12 @@ function saveSettings(settings) {
     aggressive: !!settings.aggressive,
     authEnabled: !!settings.authEnabled,
     authAccounts: Array.isArray(settings.authAccounts) ? settings.authAccounts : [],
+    // 删除数据库与自定义脚本：确认勾选不落盘（每次都要重新确认），
+    // 脚本原文只在用户勾选「记住」时由渲染层传入
+    resetDb: !!settings.resetDb,
+    resetRevoke: settings.resetRevoke !== false,
+    postScriptEnabled: !!settings.postScriptEnabled,
+    postScript: typeof settings.postScript === 'string' ? settings.postScript : '',
     locale: settings.locale || i18n.getLocale()
   };
 
@@ -946,6 +1036,55 @@ ipcMain.handle('auth:previewGrant', (event, payload) => {
 });
 
 /**
+ * 预演「导入前删除数据库」将执行的语句。
+ *
+ * <p>数据来源：所选库是否存在于目标实例，以及这些库的库级与表级授权记录；
+ * 处理：只读查询，不执行任何 REVOKE/DROP；结果去向：第三步预览区展示语句清单。
+ * 实际执行时由 resetDatabase 重新枚举，预览文本不参与执行。</p>
+ */
+ipcMain.handle('db:previewReset', async (event, payload) => {
+  const connection = payload && payload.connection ? payload.connection : null;
+  if (!connection || !connection.host || !connection.user) {
+    return { ok: false, message: t('auth.needConnection') };
+  }
+  try {
+    const plan = await previewReset(connection, {
+      databases: Array.isArray(payload.databases) ? payload.databases : [],
+      revoke: payload.revoke !== false
+    });
+    return {
+      ok: true,
+      databases: plan.databases,
+      skipped: plan.skipped,
+      statements: plan.statements,
+      grantees: plan.grantees,
+      tableGrants: plan.tableGrants,
+      warnings: plan.warnings
+    };
+  } catch (err) {
+    return { ok: false, message: describeError(err) };
+  }
+});
+
+/**
+ * 读取目标实例上可删除的数据库清单（排除系统库）。
+ *
+ * <p>数据来源：information_schema.SCHEMATA，只读查询后立即断开；
+ * 结果去向：第三步「导入前删除数据库」的可勾选清单。</p>
+ */
+ipcMain.handle('db:listSchemas', async (event, payload) => {
+  const connection = payload && payload.connection ? payload.connection : null;
+  if (!connection || !connection.host || !connection.user) {
+    return { ok: false, message: t('auth.needConnection') };
+  }
+  try {
+    return { ok: true, databases: await listSchemas(connection) };
+  } catch (err) {
+    return { ok: false, message: describeError(err) };
+  }
+});
+
+/**
  * 应用信息：版本号、简介、仓库与许可证、运行环境，以及随包打入的准备协议原文。
  *
  * <p>数据来源：package.json 的版本与描述、打包内的 LICENSE 与字体协议文件、
@@ -990,6 +1129,29 @@ ipcMain.handle('app:about', () => {
     fontLicense
   };
 });
+
+/**
+ * 把脚本检查结果翻译成当前语言的提示。
+ *
+ * <p>code 与文案的对应关系集中在这里，渲染层通过同一组键展示同一条信息。</p>
+ */
+function scriptBlockMessage(check) {
+  const keys = {
+    mysql: 'script.blockMysql',
+    delimiter: 'script.blockDelimiter',
+    use: 'script.blockUse'
+  };
+  const key = keys[check && check.code] || 'script.blockUnknown';
+  return t(key, { line: check && check.line ? check.line : 0 });
+}
+
+/**
+ * 执行前的脚本静态检查：只读，不连接数据库。
+ *
+ * <p>渲染层在点击开始时先调用一次以获得即时反馈；import:start 会再校验一次，
+ * 保证绕过界面也无法提交客户端命令。</p>
+ */
+ipcMain.handle('script:check', (event, payload) => checkScript(payload && payload.script));
 
 /**
  * 在系统浏览器打开外部链接。

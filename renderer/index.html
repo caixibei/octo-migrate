@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light">
 <title>OctoMigrate For MySQL</title>
+<link rel="stylesheet" href="vendor/codemirror/lib/codemirror.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -121,6 +122,8 @@
           <label class="check inline"><input type="checkbox" id="aggr"> <span data-i18n="opt.aggr">激进模式</span></label>
           <label class="check inline"><input type="checkbox" id="authEnable"> <span data-i18n="auth.enable">创建账号</span></label>
           <label class="check inline"><input type="checkbox" id="grantEnable"> <span data-i18n="grant.enable">授权已有账号</span></label>
+          <label class="check inline"><input type="checkbox" id="resetEnable"> <span data-i18n="reset.enable">导入前删除数据库</span></label>
+          <label class="check inline"><input type="checkbox" id="scriptEnable"> <span data-i18n="script.enable">导入后执行自定义 SQL</span></label>
         </div>
         <div class="opt-note" id="optNote" hidden></div>
 
@@ -153,6 +156,27 @@
           <div class="aggr-hint" id="aggrHint"></div>
           <table class="aggr-table" id="aggrTable"></table>
           <label class="check danger"><input type="checkbox" id="aggrAuth"> <span data-i18n="aggr.auth">我了解以上参数作用于整个实例，并授权执行，导入结束后自动恢复</span></label>
+        </div>
+
+        <div class="auth-box reset-box" id="resetBox" hidden>
+          <div class="auth-hint" data-i18n="reset.hint">从目标实例读取数据库列表，勾选本次导入前要删除的库：删除前先收回这些库的库级与表级授权。删除不可恢复；选中的库如果正好是本次导入目标，会在删除后重新创建。</div>
+          <div class="grant-toolbar">
+            <button class="mini-btn" id="resetLoad" type="button" data-i18n="reset.refresh">读取数据库列表</button>
+            <label class="check inline"><input type="checkbox" id="resetRevoke" checked> <span data-i18n="reset.revoke">同时收回所选库的账号授权</span></label>
+            <button class="mini-btn" id="resetPreview" type="button" data-i18n="reset.preview">预览将执行的语句</button>
+            <span class="sel-count" id="resetCount"></span>
+          </div>
+          <div class="grant-users" id="resetSchemas"></div>
+          <pre class="auth-sql" id="resetSql"></pre>
+          <label class="check danger"><input type="checkbox" id="resetConfirm"> <span data-i18n="reset.confirm">我确认删除所选数据库并收回其授权，此操作不可恢复</span></label>
+        </div>
+
+        <div class="auth-box script-box" id="scriptBox" hidden>
+          <div class="auth-hint" data-i18n="script.hint">导入与校验结束后，用独立连接在目标库执行以下语句：按分号顺序逐条执行，任一条失败即停止，已执行的语句不回滚（自动提交）。适合刷掉生产数据里的真实邮箱、手机号等敏感值。</div>
+          <textarea id="scriptText" class="script-text" spellcheck="false" data-i18n-placeholder="script.placeholder" placeholder="例如：&#10;UPDATE sys_users SET E_MAIL = CONCAT('user', ID, '@example.com') WHERE E_MAIL IS NOT NULL;"></textarea>
+          <div class="script-error" id="scriptError" hidden></div>
+          <label class="check inline"><input type="checkbox" id="scriptRemember"> <span data-i18n="script.remember">记住这段脚本</span></label>
+          <label class="check danger"><input type="checkbox" id="scriptConfirm"> <span data-i18n="script.confirm">我确认在导入结束后执行以上语句</span></label>
         </div>
 
         <div class="summary-list" id="summary"></div>
@@ -234,6 +258,8 @@
     </div>
   </div>
 </div>
+<script src="vendor/codemirror/lib/codemirror.js"></script>
+<script src="vendor/codemirror/mode/sql/sql.js"></script>
 <script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>

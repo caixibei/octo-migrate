@@ -18,8 +18,10 @@ const AGGRESSIVE_ITEMS = [
     noteKey: 'aggr.noteBinlog'
   },
   {
+    // 布尔参数用 ON/OFF 表示，与 SHOW VARIABLES 的当前值同一写法，
+    // 避免表格里出现「当前 ON、导入时 0」这种看不出对应关系的组合
     name: 'innodb_doublewrite',
-    target: '0',
+    target: 'OFF',
     noteKey: 'aggr.noteDoublewrite'
   }
 ];
@@ -52,8 +54,15 @@ function parseVersion(version) {
  *
  * <p>握手字符集固定用 utf8：MySQL 5.0 不认识 utf8mb4，
  * 探测出版本后再按能力 `SET NAMES`，避免连不上老版本。</p>
+ *
+ * <p>{@code options.multipleStatements} 只给「导入后自定义脚本」使用：
+ * 脚本由用户一次填入多句，需要按原文本整体提交；其余连接保持关闭，
+ * 避免 dump 内容被当成多语句执行。</p>
+ *
+ * @param {Object} config 连接配置
+ * @param {{multipleStatements?:boolean}} [options]
  */
-async function openConnection(config) {
+async function openConnection(config, options) {
   return mysql.createConnection({
     host: config.host,
     port: Number(config.port) || 3306,
@@ -61,7 +70,7 @@ async function openConnection(config) {
     password: config.password,
     charset: 'utf8',
     connectTimeout: 10000,
-    multipleStatements: false
+    multipleStatements: Boolean(options && options.multipleStatements)
   });
 }
 
@@ -71,6 +80,9 @@ async function openConnection(config) {
  * <p>数据来源：连接上的 VERSION() 与 SHOW VARIABLES；
  * 结果去向：决定建库字符集、是否执行 innodb_file_format 等旧版本参数，
  * 以及激进模式候选项在当前服务端能否动态修改。</p>
+ *
+ * <p>另取一组 GLOBAL 实例配置（sql_mode、大小写规则、时区、排序规则）：
+ * 这些值不随 dump 迁移，却直接决定导入后应用 SQL 能否运行，供导入时的差异检查使用。</p>
  */
 async function probeServer(conn) {
   const [versionRows] = await conn.query('SELECT VERSION() AS v');
@@ -82,6 +94,21 @@ async function probeServer(conn) {
   for (const row of variableRows) {
     variables.set(row.Variable_name, row.Value);
   }
+
+  // 统一取 GLOBAL：会话可能被客户端改写，实例实际配置才是运行期新连接继承到的值
+  const [settingRows] = await conn.query(
+    'SELECT @@GLOBAL.sql_mode AS sqlMode, @@GLOBAL.lower_case_table_names AS lctn, ' +
+    '@@GLOBAL.time_zone AS timeZone, @@GLOBAL.collation_server AS collation, ' +
+    '@@GLOBAL.character_set_server AS charset'
+  );
+  const row = settingRows[0] || {};
+  const settings = {
+    sqlMode: String(row.sqlMode || ''),
+    lowerCaseTableNames: row.lctn === undefined || row.lctn === null ? '' : String(row.lctn),
+    timeZone: String(row.timeZone || ''),
+    collationServer: String(row.collation || ''),
+    characterSetServer: String(row.charset || '')
+  };
 
   const caps = {
     // utf8mb4 自 5.5.3 起支持
@@ -110,7 +137,7 @@ async function probeServer(conn) {
       (item.name !== 'innodb_doublewrite' || caps.doublewriteDynamic)
   }));
 
-  return { version, major: ver.major, minor: ver.minor, patch: ver.patch, caps, aggressive };
+  return { version, major: ver.major, minor: ver.minor, patch: ver.patch, caps, aggressive, settings };
 }
 
 /**
@@ -337,6 +364,256 @@ async function restoreGlobals(conn, applied) {
   return warnings;
 }
 
+/**
+ * 列出实例上可用于「导入前删除」的数据库。
+ *
+ * <p>数据来源：information_schema.SCHEMATA；处理：排除 MySQL 系统库；
+ * 结果去向：第三步的可勾选库清单。只读，连接用完即关。</p>
+ *
+ * @param {Object} config 连接配置
+ * @returns {Promise<string[]>}
+ */
+async function listSchemas(config) {
+  const conn = await openConnection(config);
+  try {
+    const [rows] = await conn.query(
+      'SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA ' +
+      "WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') " +
+      'ORDER BY SCHEMA_NAME'
+    );
+    return rows.map((item) => String(item.name));
+  } finally {
+    // 只读结果已确定，关闭失败不改变返回值
+    try { await conn.end(); } catch (err) { /* 忽略关闭异常 */ }
+  }
+}
+
+/**
+ * 归一化待删除库名：去空白、去重、保持用户选择顺序。
+ */
+function normalizeDatabases(names) {
+  const seen = new Set();
+  const result = [];
+  (Array.isArray(names) ? names : []).forEach((item) => {
+    const name = String(item || '').trim();
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      result.push(name);
+    }
+  });
+  return result;
+}
+
+/**
+ * 列出「导入前删除数据库」要执行的语句。
+ *
+ * <p>数据来源：information_schema 的库存在性、库级（SCHEMA_PRIVILEGES）与表级
+ * （TABLE_PRIVILEGES）授权记录；处理：逐个库先收授权、后删库，GRANTEE 由服务端生成、
+ * 已是合法的 {@code 'user'@'host'} 形式，校验形态后原样拼进 REVOKE；
+ * 结果去向：预览展示与实际执行共用同一份清单。</p>
+ *
+ * <p>选中的库不存在时记入 skipped，不产出语句；授权元数据读取失败时记告警，
+ * 不阻断该库的删除，但必须让用户知道授权可能没清干净。</p>
+ *
+ * <p>只读：本函数不修改任何数据。</p>
+ *
+ * @param {Object} conn 已建立的连接
+ * @param {string[]} dbNames 待删除的库名
+ * @param {boolean} revoke 是否同时收回授权
+ * @param {string} [selfUser] 当前连接账号：被收回授权时提示后续建库可能失败
+ * @returns {Promise<{databases:string[], skipped:string[], statements:string[], grantees:string[], tableGrants:Array, warnings:Array}>}
+ */
+async function collectResetPlan(conn, dbNames, revoke, selfUser) {
+  const databases = normalizeDatabases(dbNames);
+  const statements = [];
+  const grantees = [];
+  const tableGrants = [];
+  const skipped = [];
+  const warnings = [];
+
+  if (!databases.length) {
+    return { databases, skipped, statements, grantees, tableGrants, warnings };
+  }
+
+  // 只对实例上真实存在的库生成语句：用户列表来自上一次读取，期间可能已被删除
+  const [schemaRows] = await conn.query(
+    'SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN (?)',
+    [databases]
+  );
+  const existing = new Set(schemaRows.map((item) => String(item.name)));
+
+  for (const dbName of databases) {
+    if (!existing.has(dbName)) {
+      skipped.push(dbName);
+      continue;
+    }
+
+    if (revoke) {
+      // 库级授权：数据、DDL、视图与过程权限都挂在库上，REVOKE ALL 连同 GRANT OPTION 一并收回
+      try {
+        const [rows] = await conn.query(
+          'SELECT DISTINCT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = ?',
+          [dbName]
+        );
+        rows.forEach((item) => {
+          const grantee = String(item.GRANTEE || '').trim();
+          const shaped = grantee.charAt(0) === "'" && grantee.indexOf("'@'") > 0 &&
+            grantee.charAt(grantee.length - 1) === "'";
+          if (!shaped) {
+            warnings.push({ key: 'main.resetGranteeInvalid', params: { grantee } });
+            return;
+          }
+          grantees.push(grantee);
+          statements.push('REVOKE ALL PRIVILEGES, GRANT OPTION ON ' + quoteId(dbName) + '.* FROM ' + grantee);
+        });
+      } catch (err) {
+        // 只读元数据也可能因权限不足失败：此时删库照做，但授权收回被跳过，必须显式告警
+        warnings.push({ key: 'main.resetGrantQueryFailed', params: { db: dbName, msg: err.message } });
+      }
+
+      // 表级授权不随 DROP DATABASE 消失：同名表重建后旧权限会自动重新生效，必须逐表收回
+      try {
+        const [rows] = await conn.query(
+          'SELECT DISTINCT GRANTEE, TABLE_NAME FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = ?',
+          [dbName]
+        );
+        rows.forEach((item) => {
+          const grantee = String(item.GRANTEE || '').trim();
+          const table = String(item.TABLE_NAME || '').trim();
+          const shaped = grantee.charAt(0) === "'" && grantee.indexOf("'@'") > 0 &&
+            grantee.charAt(grantee.length - 1) === "'";
+          if (!shaped || !table) {
+            warnings.push({ key: 'main.resetGranteeInvalid', params: { grantee } });
+            return;
+          }
+          tableGrants.push({ grantee, db: dbName, table });
+          statements.push(
+            'REVOKE ALL PRIVILEGES, GRANT OPTION ON ' + quoteId(dbName) + '.' + quoteId(table) + '.* FROM ' + grantee
+          );
+        });
+      } catch (err) {
+        warnings.push({ key: 'main.resetTableGrantQueryFailed', params: { db: dbName, msg: err.message } });
+      }
+    }
+
+    statements.push('DROP DATABASE IF EXISTS ' + quoteId(dbName));
+  }
+
+  // 收回的账号里包含当前连接账号时，删库后的重建会失去对应权限；
+  // 这里只提示不阻断，账号仍按用户要求收回
+  if (selfUser && grantees.some((item) => item.slice(1, item.indexOf("'@'")) === String(selfUser))) {
+    warnings.push({ key: 'main.resetSelfRevoked', params: { user: String(selfUser) } });
+  }
+
+  return { databases, skipped, statements, grantees, tableGrants, warnings };
+}
+
+/**
+ * 预演「导入前删除数据库」：只读查询所选库的授权清单并返回将执行的语句。
+ *
+ * <p>数据来源：当前连接表单指向的实例、用户勾选的库；结果去向：第三步预览区。
+ * 实际执行时由 {@link resetDatabase} 重新枚举，预览文本不参与执行。</p>
+ *
+ * @param {Object} config 连接配置
+ * @param {{databases?:string[], revoke?:boolean}} [opts]
+ */
+async function previewReset(config, opts) {
+  const databases = normalizeDatabases(opts && opts.databases);
+  if (!databases.length) { throw i18nError('main.resetNoDb'); }
+  const revoke = !opts || opts.revoke !== false;
+
+  const conn = await openConnection(config);
+  try {
+    return await collectResetPlan(conn, databases, revoke, config.user);
+  } finally {
+    // 只读结果已确定，关闭失败不改变预览内容；连接随 socket 超时释放
+    try { await conn.end(); } catch (err) { /* 忽略关闭异常 */ }
+  }
+}
+
+/**
+ * 导入前删除所选数据库并收回其授权。
+ *
+ * <p>数据来源与语句生成见 {@link collectResetPlan}；执行顺序为每个库「逐条 REVOKE、
+ * 再 DROP DATABASE」。单条 REVOKE 失败只记录告警并继续（授权记录可能已被手工清理），
+ * 任一 DROP 失败则抛错终止导入——库没删掉就继续导入会把新数据混进旧库。</p>
+ *
+ * <p>若所选库包含本次导入目标，删除后由 {@link createImportConnection} 重新创建；
+ * 因此调用方必须在建立导入连接之前执行本函数。</p>
+ *
+ * @param {Object} config 连接配置
+ * @param {{databases?:string[], revoke?:boolean}} [opts]
+ * @returns {Promise<{databases:string[], skipped:string[], dropped:number, grantees:Array, tableGrants:Array, warnings:Array}>}
+ */
+async function resetDatabase(config, opts) {
+  const databases = normalizeDatabases(opts && opts.databases);
+  if (!databases.length) { throw i18nError('main.resetNoDb'); }
+  const revoke = !opts || opts.revoke !== false;
+
+  const conn = await openConnection(config);
+  try {
+    const plan = await collectResetPlan(conn, databases, revoke, config.user);
+    const warnings = plan.warnings.slice();
+    let dropped = 0;
+
+    for (const statement of plan.statements) {
+      const isDrop = statement.indexOf('DROP DATABASE') === 0;
+      try {
+        await conn.query(statement);
+        if (isDrop) { dropped += 1; }
+      } catch (err) {
+        if (isDrop) {
+          // 库没删掉就继续导入，会让新数据写进旧库；这里必须整体失败
+          throw err;
+        }
+        warnings.push({ key: 'main.resetRevokeFailed', params: { sql: statement, msg: err.message } });
+      }
+    }
+
+    return {
+      databases: plan.databases,
+      skipped: plan.skipped,
+      dropped,
+      grantees: plan.grantees,
+      tableGrants: plan.tableGrants,
+      warnings
+    };
+  } finally {
+    try { await conn.end(); } catch (err) { /* 删除结果已确定，关闭失败不改变结果 */ }
+  }
+}
+
+/**
+ * 导入结束后执行用户自定义 SQL。
+ *
+ * <p>数据来源：第三步填写并经用户确认的语句原文；处理：用独立连接开启
+ * multipleStatements，一次提交整段脚本，执行前切到目标库；结果去向：返回执行的
+ * 语句数与失败信息，由调用方写入日志。</p>
+ *
+ * <p>连接保持自动提交（不复用导入连接的 autocommit=0）：脚本按分号顺序逐条生效，
+ * 中途失败时已执行的语句不会回滚，调用方必须在日志里明确这一点。</p>
+ *
+ * @param {Object} config 连接配置
+ * @param {string} database 目标库
+ * @param {string} script 用户脚本
+ * @returns {Promise<{statements:number}>}
+ */
+async function runPostScript(config, database, script) {
+  const dbName = String(database || '').trim();
+  const text = String(script || '').trim();
+  if (!dbName) { throw i18nError('main.dbEmpty'); }
+  if (!text) { return { statements: 0 }; }
+
+  const conn = await openConnection(config, { multipleStatements: true });
+  try {
+    await conn.query('USE ' + quoteId(dbName));
+    const [results] = await conn.query(text);
+    return { statements: Array.isArray(results) ? results.length : 1 };
+  } finally {
+    try { await conn.end(); } catch (err) { /* 执行结果已确定，关闭失败不改变结果 */ }
+  }
+}
+
 module.exports = {
   openConnection,
   probeServer,
@@ -344,5 +621,9 @@ module.exports = {
   createImportConnection,
   applyAggressive,
   restoreGlobals,
+  listSchemas,
+  previewReset,
+  resetDatabase,
+  runPostScript,
   quoteId
 };

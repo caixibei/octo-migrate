@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.1.3--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.2.0--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -80,6 +80,9 @@
 | 🚀 **并行导入** | 各 worker 按偏移区间独立读取并执行，以块级背压控制内存上限 |
 | ✅ **导入校验** | 导入后逐表 `COUNT(*)`，与扫描阶段按 INSERT 元组累计的预期行数比对，输出差异清单 |
 | 🔧 **连接探测与调优** | 导入前探测服务器，按需应用导入参数，结束后恢复原有全局设置 |
+| 🧭 **实例差异提示** | 对比 dump 头部源版本与目标实例的 `sql_mode`（`ONLY_FULL_GROUP_BY` / `STRICT_TRANS_TABLES`）、大小写规则、时区与排序规则，把「导入成功但应用跑不通」的配置差异提前写进日志 |
+| 🧹 **导入前清理** | 从目标实例读取库清单，勾选要删除的旧库；删除前先收回库级与表级授权，再 `DROP DATABASE`（需二次确认） |
+| 🧽 **导入后收尾** | 内置 SQL 高亮编辑器执行自定义语句（例如抹掉真实邮箱），可记住脚本；拦截 `mysql` 命令行、`DELIMITER` 与 `USE`，避免脚本作用到错误的库 |
 | 🔐 **权限预设** | 内置开发/测试、生产运维、生产业务三套权限脚本，按环境最小化授权 |
 | 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`） |
 
@@ -91,10 +94,16 @@
 ```mermaid
 flowchart LR
     A[读取 dump] --> B[流式扫描<br/>记录语句偏移与预期行数]
-    B --> C[生成本次分片计划<br/>按表字节量分配 worker]
-    C --> D[并行执行<br/>各 worker 按区间导入]
-    D --> E[逐表校验行数<br/>输出差异清单]
-    E --> F[恢复服务器参数]
+    B --> C{导入前清理?}
+    C -->|勾选| D[删除所选库<br/>先收回库级/表级授权]
+    C -->|跳过| E[生成本次分片计划<br/>按表字节量分配 worker]
+    D --> E
+    E --> F[并行执行<br/>各 worker 按区间导入]
+    F --> G[逐表校验行数<br/>输出差异清单]
+    G --> H{导入后脚本?}
+    H -->|勾选| I[执行自定义 SQL<br/>如脱敏邮箱]
+    H -->|跳过| J[恢复服务器参数]
+    I --> J
 ```
 
 ---
@@ -146,11 +155,15 @@ npm run dist
 | `electron/importer/scanner.js` | 按行扫描 dump，记录语句偏移与每表预期行数 |
 | `electron/importer/planner.js` | 按表字节量生成分片计划 |
 | `electron/importer/runner.js` | 按区间流式执行 DDL/DML |
-| `electron/importer/mysql.js` | 连接探测、会话与全局参数调整及恢复 |
+| `electron/importer/mysql.js` | 连接探测、会话与全局参数调整及恢复、删库与授权收回、后置脚本执行 |
 | `electron/importer/verify.js` | 导入后逐表行数核对 |
+| `electron/importer/env-check.js` | 源/目标实例配置差异检查 |
+| `electron/importer/script-check.js` | 自定义脚本的客户端命令与 `USE` 检查 |
 | `electron/importer/grant.js` | 三套权限预设脚本 |
 | `electron/locales/`、`renderer/i18n.js` | 中英文文案 |
 | `renderer/` | 界面（HTML/CSS/JS 与字体） |
+| `renderer/vendor/codemirror/` | 内置 SQL 编辑器（CodeMirror 5，MIT） |
+| `docs/` | GitHub Pages 落地页与社交预览图 |
 | `build/` | 打包资源（应用图标） |
 | `scripts/` | 辅助脚本 |
 
@@ -178,6 +191,9 @@ npm run dist
 - 📌 预期行数按 dump 中 INSERT 语句的元组数累计；通过存储过程、触发器等间接写入的数据不计入预期值，核对结果可能显示差异。
 - 📌 导入期间请勿对同一库并行执行其他大批量写入，避免锁等待与参数冲突。
 - 📌 连接账号仅授予完成本次导入所需的最小权限，用完建议及时回收。
+- 📌 「导入前删除数据库」**不可恢复**：会先收回所选库的库级与表级授权，再执行 `DROP DATABASE`；请确认库名与连接指向的是允许重建的环境。
+- 📌 自定义脚本以自动提交逐条执行，**中途失败不会回滚已执行的语句**；脚本中不支持 `mysql` 命令行、`DELIMITER` 与 `USE`，需要作用到其它库时请单独手工执行。
+- 📌 dump 只包含表结构与数据，**不含实例配置**：源库与目标库的 `sql_mode`、`lower_case_table_names`、时区不同时，导入成功不代表应用能正常运行，工具会在导入日志中提示这些差异。
 
 ---
 

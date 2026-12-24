@@ -109,13 +109,17 @@ function mergeRanges(ranges) {
  *
  * @param {string} filePath
  * @param {(bytesRead:number,total:number,tables:number,inserts:number)=>void} [onProgress]
- * @returns {Promise<{total:number,tables:number,inserts:number,bytesRead:number,tableList:Array,ddlRanges:Array}>}
+ * @returns {Promise<{total:number,tables:number,inserts:number,bytesRead:number,tableList:Array,ddlRanges:Array,source:Object,caseCollisions:Array}>}
  */
 async function scanDump(filePath, onProgress) {
   const total = fs.statSync(filePath).size;
   const tableMap = new Map();
   const tableList = [];
   const ddlRanges = [];
+  // dump 头部记录的源实例信息：sql_mode 等实例配置不在 dump 中，
+  // 这里只能拿到版本与源库名，供导入时与目标实例比对
+  const source = { version: '', host: '', database: '' };
+  let headerDone = false;
 
   let tables = 0;
   let inserts = 0;
@@ -128,7 +132,23 @@ async function scanDump(filePath, onProgress) {
   await scanLines(filePath, (line, lineStart, lineEnd) => {
     bytesRead = lineEnd;
 
+    // 只在第一条建表标记或第一条语句之前解析头部，避免对全文件做无谓匹配
+    if (!headerDone) {
+      if (!source.version && line.startsWith('-- Server version')) {
+        source.version = line.slice('-- Server version'.length).trim();
+      }
+      if (!source.host && line.startsWith('-- Host:')) {
+        // mysqldump 把主机与库名写在同一行：`-- Host: 172.16.16.184    Database: bp-lims`
+        const head = line.match(/^-- Host:\s*(\S+)\s+Database:\s*(.+?)\s*$/);
+        if (head) {
+          source.host = head[1];
+          source.database = head[2];
+        }
+      }
+    }
+
     if (line.startsWith('-- Table structure for table')) {
+      headerDone = true;
       const match = line.match(/`([^`]+)`/);
       currentTable = match ? match[1] : null;
       tables += 1;
@@ -164,6 +184,8 @@ async function scanDump(filePath, onProgress) {
 
     if (stmtStart === null) {
       stmtStart = lineStart;
+      // 没有建表标记的 dump 也会在这里结束头部解析
+      headerDone = true;
     }
     buffer += line + '\n';
 
@@ -208,11 +230,25 @@ async function scanDump(filePath, onProgress) {
     table.ranges = mergeRanges(table.ranges);
   }
 
+  // 仅大小写不同的表名在 lower_case_table_names=1 的目标上会互相覆盖，
+  // 扫描阶段就给出清单，导入前提示用户，避免导入后才在数据层发现缺表
+  const caseCollisions = [];
+  const lowerSeen = new Map();
+  for (const table of tableList) {
+    const key = table.name.toLowerCase();
+    const previous = lowerSeen.get(key);
+    if (previous && previous !== table.name) {
+      caseCollisions.push([previous, table.name]);
+    } else {
+      lowerSeen.set(key, table.name);
+    }
+  }
+
   if (onProgress) {
     onProgress(bytesRead, total, tables, inserts);
   }
 
-  return { total, tables, inserts, bytesRead, tableList, ddlRanges };
+  return { total, tables, inserts, bytesRead, tableList, ddlRanges, source, caseCollisions };
 }
 
 module.exports = { scanDump, scanLines, mergeRanges };

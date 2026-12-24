@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#0a1220">
 <meta property="og:type" content="website">
 <meta property="og:title" content="OctoMigrate For MySQL">
-<meta property="og:description" content="数 GB 的 mysqldump，拆成均衡分片，多线程并行导入，逐表核对行数。">
+<meta property="og:description" content="数 GB 的 mysqldump，拆成均衡分片，多线程并行导入，逐表核对行数；导入前可清理旧库并收回授权，导入后可执行脱敏脚本。">
 <meta property="og:url" content="https://caixibei.github.io/octo-migrate/">
 <meta property="og:image" content="https://caixibei.github.io/octo-migrate/og.jpg">
 <meta property="og:image:width" content="1280">
@@ -286,7 +286,7 @@
 
       <nav class="nav" aria-label="版本与仓库">
         <a class="pill hot" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">
-          <i class="dotlive"></i>v0.1.3-beta
+          <i class="dotlive"></i>v0.2.0-beta
         </a>
         <a class="pill" href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.1.68-.22.68-.49v-1.7c-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.86.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.36 9.36 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9v2.82c0 .27.18.6.69.49A10.25 10.25 0 0 0 22 12.25C22 6.58 17.52 2 12 2z"/></svg>
@@ -493,7 +493,21 @@
         <span class="ico teal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg></span>
         <div>
           <h2>连接调优后可恢复</h2>
-          <p>导入前探测服务器、按需应用会话与全局参数，结束后恢复原设置，并附三套最小权限预设。</p>
+          <p>导入前探测服务器、按需应用会话与全局参数，结束后恢复原设置，并附三套最小权限预设；同时提示目标端 <code>sql_mode</code>、大小写规则与时区相对 dump 源版本的差异。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></span>
+        <div>
+          <h2>导入前先把旧库清干净</h2>
+          <p>读取实例上的库清单并勾选：删除前先收回这些库的库级与表级授权，再 <code>DROP DATABASE</code>，避免旧权限在同名库重建后复活。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico teal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m7 8 3 4-3 4"/><path d="M13 16h4"/></svg></span>
+        <div>
+          <h2>导完顺手把数据处理掉</h2>
+          <p>内置 SQL 高亮编辑器执行自定义语句，例如把生产数据里的真实邮箱换成假地址；脚本可记住，<code>mysql</code> 命令行与 <code>USE</code> 会被拦下。</p>
         </div>
       </article>
     </section>
@@ -519,7 +533,7 @@
         </nav>
       </div>
       <div class="foot-bottom">
-        <span>OctoMigrate For MySQL · v0.1.3-beta · MIT</span>
+        <span>OctoMigrate For MySQL · v0.2.0-beta · MIT</span>
         <span>Made for DBAs &amp; developers</span>
       </div>
     </footer>

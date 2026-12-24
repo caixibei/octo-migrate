@@ -34,6 +34,21 @@
   var aggrHint = document.getElementById('aggrHint');
   var aggrTable = document.getElementById('aggrTable');
   var aggrAuth = document.getElementById('aggrAuth');
+  var resetEnable = document.getElementById('resetEnable');
+  var resetBox = document.getElementById('resetBox');
+  var resetLoadBtn = document.getElementById('resetLoad');
+  var resetRevoke = document.getElementById('resetRevoke');
+  var resetPreviewBtn = document.getElementById('resetPreview');
+  var resetSchemasEl = document.getElementById('resetSchemas');
+  var resetCount = document.getElementById('resetCount');
+  var resetSql = document.getElementById('resetSql');
+  var resetConfirm = document.getElementById('resetConfirm');
+  var scriptEnable = document.getElementById('scriptEnable');
+  var scriptBox = document.getElementById('scriptBox');
+  var scriptText = document.getElementById('scriptText');
+  var scriptRemember = document.getElementById('scriptRemember');
+  var scriptConfirm = document.getElementById('scriptConfirm');
+  var scriptError = document.getElementById('scriptError');
   var authEnable = document.getElementById('authEnable');
   var authBox = document.getElementById('authBox');
   var authListEl = document.getElementById('authList');
@@ -90,6 +105,63 @@
   var appLicenseText = document.getElementById('appLicenseText');
   var licenseText = document.getElementById('licenseText');
 
+  // SQL 输入用内置的 CodeMirror 5（renderer/vendor 下随包分发，无外部依赖）：
+  // 第三方资源缺失或初始化失败时退回原生 textarea，下方读写统一走
+  // scriptValue / setScriptValue，两种形态行为一致
+  var scriptEditor = null;
+  if (window.CodeMirror) {
+    try {
+      scriptEditor = window.CodeMirror.fromTextArea(scriptText, {
+        mode: 'text/x-mysql',
+        lineNumbers: true,
+        lineWrapping: true,
+        indentUnit: 2,
+        tabSize: 2,
+        viewportMargin: Infinity
+      });
+    } catch (err) {
+      scriptEditor = null;
+      log(t('log.editorFallback', { msg: err.message }), 'warn');
+    }
+  }
+
+  /**
+   * 读脚本内容：编辑器存在时以编辑器为准，否则读原生 textarea。
+   */
+  function scriptValue() {
+    return scriptEditor ? scriptEditor.getValue() : scriptText.value;
+  }
+
+  /**
+   * 写脚本内容：主进程回填「记住的脚本」时走这里，保证两种形态一致。
+   */
+  function setScriptValue(value) {
+    var text = typeof value === 'string' ? value : '';
+    if (scriptEditor) { scriptEditor.setValue(text); }
+    else { scriptText.value = text; }
+  }
+
+  /**
+   * 把主进程返回的脚本检查结果翻成当前语言文案（含行号）。
+   */
+  function scriptBlockText(check) {
+    var keys = { mysql: 'script.blockMysql', delimiter: 'script.blockDelimiter', use: 'script.blockUse' };
+    return t(keys[check.code] || 'script.blockUnknown', { line: check.line || 0 });
+  }
+
+  /**
+   * 显示或清除编辑器下方的脚本检查错误。
+   */
+  function showScriptError(check) {
+    if (!check) {
+      scriptError.hidden = true;
+      scriptError.textContent = '';
+      return;
+    }
+    scriptError.hidden = false;
+    scriptError.textContent = scriptBlockText(check);
+  }
+
   var step = 0;
   var scanning = false;
   var importing = false;
@@ -104,6 +176,12 @@
   var saveTimer = null;
   var sortKeys = [];
   var recommend = null;
+  // 重置预览区当前展示的是语句（true）还是提示文案（false）：切语言时只有提示文案需要重译
+  var resetPreviewHasSql = false;
+  // 可删除库清单与勾选状态：清单来自目标实例的只读查询，勾选只存在本次会话，
+  // 不写配置——库名与环境相关，持久化后误删风险大于便利
+  var resetSchemaList = [];
+  var resetSelected = {};
 
   function fmtSize(bytes) {
     if (!bytes) { return '—'; }
@@ -388,6 +466,11 @@
       authEnabled: authEnable.checked,
       grantEnabled: grantEnable.checked,
       grantPreset: grantPresetSel.value,
+      resetDb: resetEnable.checked,
+      resetRevoke: resetRevoke.checked,
+      postScriptEnabled: scriptEnable.checked,
+      // 只有勾选「记住」才把脚本写进配置；否则输入内容只留在本次会话内存里
+      postScript: scriptRemember.checked ? scriptValue() : '',
       // 只保存账号的身份、场景与权限勾选，密码不落盘；未填用户名的空行不写入
       authAccounts: collectAuthAccounts()
         .filter(function (account) { return account.user; })
@@ -437,6 +520,18 @@
       authEnable.checked = !!s.authEnabled;
       grantEnable.checked = !!s.grantEnabled;
       if (s.grantPreset && accepts(grantPresetSel, s.grantPreset)) { grantPresetSel.value = s.grantPreset; }
+
+      // 删除数据库与自定义脚本：确认勾选不落盘，每次导入都要重新确认
+      resetEnable.checked = !!s.resetDb;
+      resetRevoke.checked = s.resetRevoke !== false;
+      renderReset();
+      scriptEnable.checked = !!s.postScriptEnabled;
+      if (typeof s.postScript === 'string' && s.postScript.trim()) {
+        setScriptValue(s.postScript);
+        // 配置里存在脚本即说明上次勾选过「记住」，回填时一并恢复勾选
+        scriptRemember.checked = true;
+      }
+      renderScript();
 
       // 授权账号从配置恢复：新结构读 authAccounts，旧结构（单账号字段）迁移成一条
       var savedAccounts = [];
@@ -1005,9 +1100,21 @@
       // 授权已有账号必须至少选一个用户，并确认执行
       var grantMissing = grantEnable.checked && !selectedGrantUsers().length;
       var grantBlocked = grantMissing || (grantEnable.checked && !grantConfirm.checked);
-      var blocked = (aggrEl.checked && (!probed || !aggrAuth.checked)) || authBlocked || grantBlocked;
+      // 删除数据库与自定义脚本都是写操作：勾选后必须再勾确认，删库还必须有选中项、脚本必须有内容
+      var resetChosen = selectedResetDbs().length;
+      var resetBlocked = resetEnable.checked && (!resetConfirm.checked || !resetChosen);
+      var scriptMissing = scriptEnable.checked && !scriptValue().trim();
+      var scriptBlocked = scriptMissing || (scriptEnable.checked && !scriptConfirm.checked);
+      var blocked = (aggrEl.checked && (!probed || !aggrAuth.checked)) ||
+        authBlocked || grantBlocked || resetBlocked || scriptBlocked;
       nextBtn.disabled = importing || !scanResult || blocked;
-      if ((authBlocked || grantBlocked) && !(aggrEl.checked && !probed)) {
+      if (resetBlocked) {
+        footNote.textContent = resetChosen ? t('reset.needConfirm') : t('reset.needSelection');
+      } else if (scriptMissing) {
+        footNote.textContent = t('script.needText');
+      } else if (scriptBlocked) {
+        footNote.textContent = t('script.needConfirm');
+      } else if ((authBlocked || grantBlocked) && !(aggrEl.checked && !probed)) {
         if (permMissing) { footNote.textContent = t('auth.needPermission'); }
         else if (authIncomplete) { footNote.textContent = t('auth.needComplete'); }
         else if (authEnable.checked && !authConfirm.checked) { footNote.textContent = t('auth.needConfirm'); }
@@ -1052,7 +1159,9 @@
         w: workerSel.value,
         c: commitSel.value,
         verify: verifyChk.checked ? t('state.on') : t('state.off'),
-        aggr: aggrEl.checked ? t('state.on') : t('state.off')
+        aggr: aggrEl.checked ? t('state.on') : t('state.off'),
+        reset: resetEnable.checked ? t('state.on') : t('state.off'),
+        script: scriptEnable.checked ? t('state.on') : t('state.off')
       })]
     ];
     summaryEl.innerHTML = cells.map(function (cell) {
@@ -1118,6 +1227,37 @@
     probeBox.appendChild(grid);
   }
 
+  // 参数值与业务含义的对应：布尔参数显示 ON/OFF，档位参数标出各自语义，
+  // 读数的人不需要再去查参数文档；未登记的值原样显示
+  var AGGR_VALUE_KEYS = {
+    innodb_flush_log_at_trx_commit: {
+      '0': 'aggr.valFlush0',
+      '1': 'aggr.valFlush1',
+      '2': 'aggr.valFlush2'
+    },
+    sync_binlog: {
+      '0': 'aggr.valSync0',
+      '1': 'aggr.valSync1'
+    },
+    innodb_doublewrite: {
+      ON: 'aggr.valOn',
+      '1': 'aggr.valOn',
+      OFF: 'aggr.valOff',
+      '0': 'aggr.valOff'
+    }
+  };
+
+  /**
+   * 把参数原始值转成「原始值（含义）」，例如 ON（开启）、2（每秒刷盘）。
+   */
+  function formatAggrValue(name, value) {
+    var keys = AGGR_VALUE_KEYS[name];
+    if (!keys) { return String(value); }
+    var raw = String(value);
+    var key = keys[raw.toUpperCase()] || keys[raw];
+    return key ? t(key) : raw;
+  }
+
   /**
    * 渲染激进模式预览：每项参数当前值、目标值与是否可执行。
    */
@@ -1149,11 +1289,11 @@
 
       var current = document.createElement('td');
       current.className = 'mono';
-      current.textContent = item.current === null ? '—' : item.current;
+      current.textContent = item.current === null ? '—' : formatAggrValue(item.name, item.current);
 
       var target = document.createElement('td');
       target.className = 'mono' + (item.available ? '' : ' na');
-      target.textContent = item.available ? item.target : t('aggr.na');
+      target.textContent = item.available ? formatAggrValue(item.name, item.target) : t('aggr.na');
 
       var note = document.createElement('td');
       note.className = item.available ? 'note' : 'note na';
@@ -1165,6 +1305,172 @@
       tr.appendChild(note);
       aggrTable.appendChild(tr);
     });
+  }
+
+  /**
+   * 渲染「导入前删除数据库」配置块：勾选后展开，未预览时给出操作提示。
+   *
+   * <p>数据来源：第三步开关、已读取的库清单与上一次预览结果；
+   * 结果去向：勾选与确认状态共同参与开始导入的阻断判断。</p>
+   */
+  function renderReset() {
+    resetBox.hidden = !resetEnable.checked;
+    if (!resetEnable.checked) { return; }
+    renderResetSchemas();
+    if (!resetPreviewHasSql) { resetSql.textContent = t('reset.previewEmpty'); }
+  }
+
+  /**
+   * 取当前勾选的待删除数据库，顺序沿清单显示顺序。
+   */
+  function selectedResetDbs() {
+    return resetSchemaList.filter(function (name) { return resetSelected[name]; });
+  }
+
+  /**
+   * 渲染可删除数据库清单。
+   *
+   * <p>数据来源：`db:listSchemas` 的只读查询结果；结果去向：勾选集合决定本次删库范围。
+   * 与本次导入目标同名的项加后缀标注，避免误删正在导入的库。</p>
+   */
+  function renderResetSchemas() {
+    var target = databaseEl.value.trim();
+    resetSchemasEl.textContent = '';
+    if (!resetSchemaList.length) {
+      var empty = document.createElement('div');
+      empty.className = 'grant-empty';
+      empty.textContent = t('reset.noQuery');
+      resetSchemasEl.appendChild(empty);
+      updateResetCount();
+      return;
+    }
+    resetSchemaList.forEach(function (name) {
+      var label = document.createElement('label');
+      label.className = 'check inline grant-user';
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'reset-schema-box';
+      box.value = name;
+      box.checked = !!resetSelected[name];
+      label.appendChild(box);
+      label.appendChild(document.createTextNode(
+        ' ' + name + (name === target ? ' ' + t('reset.targetMark') : '')
+      ));
+      resetSchemasEl.appendChild(label);
+    });
+    updateResetCount();
+  }
+
+  function updateResetCount() {
+    resetCount.textContent = t('reset.selected', { n: selectedResetDbs().length });
+  }
+
+  /**
+   * 从目标实例读取数据库清单：连接信息取自第二步表单，只读查询后可反复刷新。
+   */
+  async function loadResetSchemas() {
+    if (!api || !api.listSchemas) { return; }
+    var connection = collectConnection();
+    if (!connection.user) {
+      resetSql.textContent = t('auth.needConnection');
+      return;
+    }
+
+    resetLoadBtn.disabled = true;
+    resetLoadBtn.textContent = t('reset.loading');
+    try {
+      var result = await api.listSchemas({ connection: connection });
+      if (!result || !result.ok) {
+        resetSql.textContent = t('reset.previewFailed', { msg: result ? result.message : '' });
+        return;
+      }
+      // 重新读取后只保留仍然存在的勾选，避免把已删除的库带进本次删除
+      var next = {};
+      resetSchemaList = result.databases || [];
+      resetSchemaList.forEach(function (name) {
+        if (resetSelected[name]) { next[name] = true; }
+      });
+      resetSelected = next;
+      resetPreviewHasSql = false;
+      resetSql.textContent = t('reset.previewEmpty');
+      resetConfirm.checked = false;
+      renderResetSchemas();
+      updateFooter();
+    } catch (err) {
+      resetSql.textContent = t('reset.previewFailed', { msg: err.message });
+    } finally {
+      resetLoadBtn.disabled = false;
+      resetLoadBtn.textContent = t('reset.refresh');
+    }
+  }
+
+  /**
+   * 渲染「导入后自定义脚本」配置块：只控制显隐，内容由 textarea 自身维护。
+   */
+  function renderScript() {
+    scriptBox.hidden = !scriptEnable.checked;
+    if (!scriptEnable.checked) { return; }
+    // 容器由隐藏变可见后 CodeMirror 需要重新测量，否则只渲染一行高度
+    if (scriptEditor) { scriptEditor.refresh(); }
+  }
+
+  /**
+   * 预览「删除与收回授权」将执行的语句。
+   *
+   * <p>数据来源：主进程只读查询目标实例的库级与表级授权；结果去向：预览区展示语句。
+   * 实际执行时主进程会重新枚举，这里展示的文本不参与执行。</p>
+   */
+  async function previewResetSql() {
+    if (!api || !api.previewReset) { return; }
+    var connection = collectConnection();
+    if (!connection.user) {
+      resetSql.textContent = t('auth.needConnection');
+      return;
+    }
+    var databases = selectedResetDbs();
+    if (!databases.length) {
+      resetPreviewHasSql = false;
+      resetSql.textContent = t('reset.needSelection');
+      return;
+    }
+
+    resetPreviewBtn.disabled = true;
+    resetPreviewBtn.textContent = t('reset.previewing');
+    try {
+      var result = await api.previewReset({
+        connection: connection,
+        databases: databases,
+        revoke: resetRevoke.checked
+      });
+      if (!result || !result.ok) {
+        resetPreviewHasSql = false;
+        resetSql.textContent = t('reset.previewFailed', { msg: result ? result.message : '' });
+        return;
+      }
+      if (!result.statements || !result.statements.length) {
+        resetPreviewHasSql = false;
+        var skipped = (result.skipped || []).join('，');
+        resetSql.textContent = skipped
+          ? t('reset.previewNone', { names: skipped })
+          : t('reset.previewEmpty');
+        return;
+      }
+      resetPreviewHasSql = true;
+      resetSql.innerHTML = highlightSql(result.statements.join(';\n') + ';');
+      // 跳过不存在的库与读不全的授权都要显性提示，避免把不完整清单当成全部
+      if (result.skipped && result.skipped.length) {
+        log(t('reset.skippedNote', { names: result.skipped.join('，') }), 'warn');
+      }
+      (result.warnings || []).forEach(function (item) {
+        log(t(item.key, item.params), 'warn');
+      });
+    } catch (err) {
+      resetPreviewHasSql = false;
+      resetSql.textContent = t('reset.previewFailed', { msg: err.message });
+    } finally {
+      resetPreviewBtn.disabled = false;
+      resetPreviewBtn.textContent = t('reset.preview');
+    }
   }
 
   function renderVerify(verify) {
@@ -1224,6 +1530,13 @@
       scheduleSave();
       probed = null;
       probeBox.hidden = true;
+      // 连接信息或库名变了：已读取的库清单与旧预览都对应别的实例/目标，一并清掉
+      resetSchemaList = [];
+      resetSelected = {};
+      resetPreviewHasSql = false;
+      resetSql.textContent = t('reset.previewEmpty');
+      resetConfirm.checked = false;
+      renderResetSchemas();
       renderAggr();
       updateFooter();
     });
@@ -1264,6 +1577,66 @@
     if (step === 2) { updateSummary(); }
   });
   aggrAuth.addEventListener('change', updateFooter);
+
+  resetEnable.addEventListener('change', function () {
+    if (!resetEnable.checked) { resetConfirm.checked = false; }
+    renderReset();
+    scheduleSave();
+    updateFooter();
+    if (step === 2) { updateSummary(); }
+  });
+  resetRevoke.addEventListener('change', function () {
+    // 收回范围变了，旧预览与实际语句不再对应，确认也需重新做
+    resetPreviewHasSql = false;
+    resetSql.textContent = t('reset.previewEmpty');
+    resetConfirm.checked = false;
+    scheduleSave();
+    updateFooter();
+  });
+  resetLoadBtn.addEventListener('click', loadResetSchemas);
+  resetSchemasEl.addEventListener('change', function (event) {
+    if (String(event.target.className || '').indexOf('reset-schema-box') < 0) { return; }
+    var name = event.target.value;
+    if (event.target.checked) { resetSelected[name] = true; }
+    else { delete resetSelected[name]; }
+    // 选择变了，旧预览与实际语句不再对应，确认需重做
+    resetPreviewHasSql = false;
+    resetSql.textContent = t('reset.previewEmpty');
+    resetConfirm.checked = false;
+    updateResetCount();
+    updateFooter();
+  });
+  resetPreviewBtn.addEventListener('click', previewResetSql);
+  resetConfirm.addEventListener('change', updateFooter);
+
+  scriptEnable.addEventListener('change', function () {
+    if (!scriptEnable.checked) {
+      scriptConfirm.checked = false;
+      showScriptError(null);
+    }
+    renderScript();
+    scheduleSave();
+    updateFooter();
+    if (step === 2) { updateSummary(); }
+  });
+  // 编辑器与原生 textarea 的事件名不同，但都归结为同一组「保存 + 重算按钮态」动作
+  if (scriptEditor) {
+    scriptEditor.on('change', function () {
+      showScriptError(null);
+      scheduleSave();
+      updateFooter();
+      if (step === 2) { updateSummary(); }
+    });
+  } else {
+    scriptText.addEventListener('input', function () {
+      showScriptError(null);
+      scheduleSave();
+      updateFooter();
+      if (step === 2) { updateSummary(); }
+    });
+  }
+  scriptRemember.addEventListener('change', scheduleSave);
+  scriptConfirm.addEventListener('change', updateFooter);
 
   authEnable.addEventListener('change', function () {
     if (!authEnable.checked) { authConfirm.checked = false; }
@@ -1550,6 +1923,27 @@
       if (!grantConfirm.checked) { log(t('grant.needConfirm'), 'warn'); showStep(2); return; }
     }
 
+    if (resetEnable.checked) {
+      if (!selectedResetDbs().length) { log(t('reset.needSelection'), 'warn'); showStep(2); return; }
+      if (!resetConfirm.checked) { log(t('reset.needConfirm'), 'warn'); showStep(2); return; }
+    }
+
+    if (scriptEnable.checked) {
+      if (!scriptValue().trim()) { log(t('script.needText'), 'warn'); showStep(2); return; }
+      if (!scriptConfirm.checked) { log(t('script.needConfirm'), 'warn'); showStep(2); return; }
+      // 客户端命令与 USE 在这里拦下：实际执行前主进程还会再校验一次
+      if (api && api.checkScript) {
+        var scriptCheck = await api.checkScript({ script: scriptValue() });
+        if (scriptCheck && !scriptCheck.ok) {
+          showScriptError(scriptCheck);
+          log(scriptBlockText(scriptCheck), 'warn');
+          showStep(2);
+          return;
+        }
+      }
+    }
+    showScriptError(null);
+
     api.saveSettings(collectSettings());
 
     importing = true;
@@ -1577,7 +1971,14 @@
           workerCount: Number(workerSel.value) || 1,
           aggressive: aggressive,
           aggrAuthorized: aggressive && aggrAuth.checked,
-          verify: verifyChk.checked
+          verify: verifyChk.checked,
+          // 确认状态随本次请求一起提交：主进程据此判断是否允许执行写操作
+          resetDb: resetEnable.checked,
+          resetRevoke: resetRevoke.checked,
+          resetDbs: selectedResetDbs(),
+          resetAuthorized: resetEnable.checked && resetConfirm.checked,
+          postScript: scriptEnable.checked ? scriptValue() : '',
+          postScriptAuthorized: scriptEnable.checked && scriptConfirm.checked
         }
       });
 
@@ -1635,6 +2036,8 @@
     renderWorkers();
     if (probed) { renderProbe(probed); }
     renderAggr();
+    renderReset();
+    renderScript();
     renderVerify(lastVerify);
     renderAuthAccounts(collectAuthAccounts());
     renderGrantPreset();

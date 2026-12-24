@@ -1,8 +1,10 @@
 const fs = require('fs');
 const path = require('path');
 
-// 缓存格式版本：表区间结构或字段语义变化时递增，旧缓存整体失效并重新扫描
-const FORMAT_VERSION = 1;
+// 缓存格式版本：表区间结构或字段语义变化时递增，旧缓存整体失效并重新扫描。
+// 2：扫描结果新增 dump 头部来源信息（source）与表名大小写冲突清单（caseCollisions），
+// 旧缓存缺少这两项，导入时的实例配置差异检查会拿不到源版本
+const FORMAT_VERSION = 2;
 // 最多保留最近使用的若干份扫描结果，避免缓存文件随使用次数无限增长
 const MAX_ENTRIES = 5;
 // 单份扫描结果的序列化上限：超过则不落盘，宁可下次重扫也不让缓存文件膨胀

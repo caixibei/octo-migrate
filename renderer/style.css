@@ -203,8 +203,12 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .aggr-table th { color: var(--muted); font-weight: 600; }
 .aggr-table td.mono { font-variant-numeric: tabular-nums; }
 .aggr-table td.note { white-space: normal; }
-.aggr-table th:nth-child(1) { width: 32%; }
-.aggr-table th:nth-child(2), .aggr-table th:nth-child(3) { width: 104px; }
+.aggr-table th:nth-child(1) { width: 38%; }
+.aggr-table th:nth-child(2), .aggr-table th:nth-child(3) { width: 140px; }
+/* 参数名与带含义的值都可能超过列宽，允许换行；说明列本就换行 */
+.aggr-table td.mono:first-child { white-space: normal; word-break: break-all; }
+.aggr-table td.mono:nth-child(2),
+.aggr-table td.mono:nth-child(3) { white-space: normal; }
 .aggr-table tr:first-child th { border-top: none; }
 .aggr-table .na { color: var(--soft); }
 
@@ -267,6 +271,29 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .auth-sql .tok-num { color: var(--warn); }
 .auth-sql .tok-id,
 .auth-sql .tok-cmt { color: var(--muted); }
+
+/* 导入后自定义脚本：多行 SQL 输入，字体与日志区一致，纵向可拉伸 */
+.script-text {
+  width: 100%; min-height: 96px; resize: vertical; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: #fff;
+  color: var(--ink); font-family: var(--sans); font-size: 12px; line-height: 1.7;
+  outline: none;
+}
+.script-text:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.script-error { color: var(--danger); font-size: 12px; line-height: 1.6; }
+
+/* 脚本编辑器（CodeMirror）：高度、边框与聚焦态跟随表单控件；关键字/字符串沿用预览区配色 */
+.script-box .CodeMirror {
+  height: 132px; padding: 4px 0; border: 1px solid var(--line); border-radius: 8px;
+  background: #fff; color: var(--ink); font-family: var(--sans); font-size: 12px; line-height: 1.7;
+}
+.script-box .CodeMirror-focused { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.script-box .CodeMirror-gutters { background: #f8fafc; border-right: 1px solid var(--line-soft); }
+.script-box .CodeMirror-linenumber { color: var(--soft); }
+.script-box .cm-keyword { color: var(--accent); }
+.script-box .cm-string { color: var(--ok); }
+.script-box .cm-number { color: var(--warn); }
+.script-box .cm-comment { color: var(--muted); }
 
 .summary-list {
   border: 1px solid var(--line); border-radius: 10px; background: #fff;
