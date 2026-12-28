@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.1--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.2--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -46,6 +46,7 @@
 - [📖 简介](#intro)
 - [✨ 特性](#features)
 - [🩹 0.3.1-beta 界面修复](#changelog-0.3.1)
+- [🧹 0.3.2-beta 排版修复](#changelog-0.3.2)
 - [🔄 工作流程](#workflow)
 - [🚀 快速开始](#quick-start)
 - [📦 打包分发](#dist)
@@ -98,6 +99,11 @@
 
 - 🛡️ 关于弹窗免责声明改为「加粗标题 + 四条编号条例」结构，中英文同步；长英文段落与窄窗口下文本自动断行，不再超出弹窗卡片。
 - 📊 运行页概览统计允许数值断行，窗口 ≤900px 时自动降为两列排布，英文长文案（如 `426 tables · 35,861,470 rows match`）不再撑破容器。
+
+<a name="changelog-0.3.2"></a>
+## 🧹 0.3.2-beta 排版修复（2026-12-28）
+
+- 📝 免责声明条例之间不再出现空行：语言包内条文分隔由双换行改为单换行，配合 `pre-line` 后四条条例紧凑相连，中英文同步。
 
 ---
 
