@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.4.0--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.4.1--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -45,6 +45,7 @@
 
 - [📖 简介](#intro)
 - [✨ 特性](#features)
+- [🐞 0.4.1-beta 自增列修复](#changelog-0.4.1)
 - [🚀 0.4.0-beta 导入性能](#changelog-0.4.0)
 - [🩹 0.3.1-beta 界面修复](#changelog-0.3.1)
 - [🧹 0.3.2-beta 排版修复](#changelog-0.3.2)
@@ -88,7 +89,7 @@
 | ✅ **导入校验** | 导入后逐表 `COUNT(*)`，与扫描阶段按 INSERT 元组累计的预期行数比对，输出差异清单 |
 | 🔧 **连接探测与调优** | 导入前探测服务器，按项应用导入参数，结束后恢复原有全局设置；每项独立开关并标明作用与代价 |
 | 🩺 **实例配置体检** | 导入开始时检查目标实例的 `innodb_buffer_pool_size`、`innodb_redo_log_capacity`、`innodb_io_capacity` 与 binlog 状态，未达导入建议值时在日志给出当前值、建议值与原因（不阻断，改配置需重启实例） |
-| 🗂️ **二级索引延后构建** | 大表建表时先剥离普通二级索引（保留主键与唯一键），数据灌完后一次性 `ALTER TABLE` 排序构建；外键、分区表与非 InnoDB 表保持原有建表方式 |
+| 🗂️ **二级索引延后构建** | 大表建表时先剥离普通二级索引（保留主键、唯一键，以及首列为自增列的索引），数据灌完后一次性 `ALTER TABLE` 排序构建；外键、分区表与非 InnoDB 表保持原有建表方式 |
 | 🧭 **实例差异提示** | 对比 dump 头部源版本与目标实例的 `sql_mode`（`ONLY_FULL_GROUP_BY` / `STRICT_TRANS_TABLES`）、大小写规则、时区与排序规则，把「导入成功但应用跑不通」的配置差异提前写进日志 |
 | 🧹 **导入前清理** | 从目标实例读取库清单，勾选要删除的旧库即自动预览将执行的 `REVOKE` / `DROP DATABASE` 语句；删除前先收回库级与表级授权，再 `DROP DATABASE`（需二次确认） |
 | 🧽 **导入后收尾** | 内置 SQL 高亮编辑器执行自定义语句（例如抹掉真实邮箱），可记住脚本；拦截 `mysql` 命令行、`DELIMITER` 与 `USE`，避免脚本作用到错误的库；建号、授权与自定义脚本逐条输出执行日志（密码脱敏） |
@@ -97,6 +98,12 @@
 | 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`）；关于弹窗免责声明为「加粗标题 + 编号条例」结构，中英文案同步 |
 
 ---
+
+<a name="changelog-0.4.1"></a>
+## 🐞 0.4.1-beta 自增列修复（2026-12-28）
+
+- 🩹 **修复索引延后导致建表失败**：自增列（`AUTO_INCREMENT`）必须同时是某个索引的首列。当表的主键在别的列、自增列只靠一个普通 `KEY` 充当索引载体时，延后剥离该 `KEY` 会让建表报 `Incorrect table definition; there can be only one auto column and it must be defined as a key`（错误码 1075），导入在建表阶段中断。现改为：首列是自增列的普通 `KEY` 保留在建表语句中，其余照旧延后补建；首列无法解析时同样保留，宁可少延后一个索引也不让建表失败。
+- 该修复在 426 张表的真实 dump 上回归：受影响表 1 张（`eim_pubplat`），修复后自增列均有索引覆盖，其余表的延后索引数量不变（92 张表、164 个索引）。
 
 <a name="changelog-0.4.0"></a>
 ## 🚀 0.4.0-beta 导入性能（2026-12-28）
@@ -244,7 +251,7 @@ npm run dist
 > 导入会执行 dump 中的 **DDL 与 DML**，并可能**临时调整服务器参数**。请先在测试库验证，并对目标库做好**备份**。
 
 - 📌 预期行数按 dump 中 INSERT 语句的元组数累计；通过存储过程、触发器等间接写入的数据不计入预期值，核对结果可能显示差异。
-- 📌 二级索引延后构建会改变导入期表的索引状态：建表时不带普通二级索引（保留主键与唯一键），灌数完成后再补建；若导入被停止，延后的索引不会补建，需手工执行日志中未完成表的 `ALTER TABLE ADD INDEX`。外键、分区表与非 InnoDB 表保持原有建表方式。
+- 📌 二级索引延后构建会改变导入期表的索引状态：建表时不带普通二级索引（保留主键、唯一键，以及首列为自增列的索引——MySQL 要求自增列必须是某个索引的首列），灌数完成后再补建；若导入被停止，延后的索引不会补建，需手工执行日志中未完成表的 `ALTER TABLE ADD INDEX`。外键、分区表与非 InnoDB 表保持原有建表方式。
 - 📌 导入期间请勿对同一库并行执行其他大批量写入，避免锁等待与参数冲突。
 - 📌 连接账号仅授予完成本次导入所需的最小权限，用完建议及时回收。
 - 📌 「导入前删除数据库」**不可恢复**：会先收回所选库的库级与表级授权，再执行 `DROP DATABASE`；请确认库名与连接指向的是允许重建的环境。

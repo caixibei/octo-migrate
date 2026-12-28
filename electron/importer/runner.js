@@ -212,6 +212,9 @@ function quoteId(name) {
  *       被剥离后会在建表时自动补建一个同名索引，与后续补建形成重复索引；</li>
  *   <li>含 {@code PARTITION} 的表不拆分——分区表的 ALTER 可能重建全部分区，代价不可控；</li>
  *   <li>非 InnoDB 引擎不拆分——MyISAM 的索引构建行为与并发写入语义不同；</li>
+ *   <li>首列是 {@code AUTO_INCREMENT} 列的普通 KEY 不剥离——MySQL 要求自增列必须是某个索引的首列，
+ *       该 KEY 往往是自增列唯一的索引载体，剥离后建表直接报 1075（only one auto column and it
+ *       must be defined as a key）；</li>
  *   <li>没有可剥离的 KEY 时 alter 为空串，调用方按原语句执行。</li>
  * </ul>
  *
@@ -236,10 +239,18 @@ function splitCreateTable(stmt) {
   const lines = stmt.split('\n');
   const kept = [];
   const adds = [];
+  const autoColumns = collectAutoColumns(lines);
 
   for (const line of lines) {
     // 普通二级索引：行首缩进后直接是 KEY `名称`；PRIMARY/UNIQUE/FULLTEXT/SPATIAL 均不匹配
     if (/^\s+KEY\s+`/.test(line)) {
+      const first = firstKeyColumn(line);
+      // 自增列唯一的索引载体（常见于主键在别的列上的表）必须留在建表语句里；
+      // 首列无法可靠解析时同样保留，宁可少延后一个索引，也不能让建表失败
+      if (autoColumns.size && (first === null || autoColumns.has(first))) {
+        kept.push(line);
+        continue;
+      }
       adds.push('ADD ' + line.trim().replace(/,\s*$/, ''));
       continue;
     }
@@ -266,6 +277,50 @@ function splitCreateTable(stmt) {
     alter: 'ALTER TABLE ' + quoteId(table) + ' ' + adds.join(', '),
     keys: adds.length
   };
+}
+
+/**
+ * 取建表语句中的自增列名（统一小写，MySQL 列名不区分大小写）。
+ *
+ * <p>数据来源：CREATE TABLE 的列定义行；处理：只认行首为列名的行且该行含
+ * {@code AUTO_INCREMENT}，键定义、约束与表选项行跳过；结果去向：供
+ * {@link splitCreateTable} 判断哪些普通 KEY 是自增列唯一的索引载体，必须保留。</p>
+ *
+ * @param {string[]} lines CREATE TABLE 按行拆分后的原始行
+ * @returns {Set<string>}
+ */
+function collectAutoColumns(lines) {
+  const cols = new Set();
+  for (const line of lines) {
+    if (!/\bAUTO_INCREMENT\b/i.test(line)) {
+      continue;
+    }
+    if (/^\s*(?:PRIMARY\b|UNIQUE\b|KEY\b|FULLTEXT\b|SPATIAL\b|INDEX\b|CONSTRAINT\b|\))/i.test(line)) {
+      continue;
+    }
+    const quoted = /^\s*`((?:[^`]|``)+)`/.exec(line);
+    const plain = /^\s*([A-Za-z0-9_$]+)\s/.exec(line);
+    const match = quoted || plain;
+    if (match) {
+      cols.add(match[1].replace(/``/g, '`').toLowerCase());
+    }
+  }
+  return cols;
+}
+
+/**
+ * 取普通 KEY 定义行的首列名（小写）；无法可靠解析时返回 null。
+ *
+ * <p>数据来源：{@code KEY `名称` (`列` ...)} 形式的索引定义行；处理：只取首个反引号
+ * 列名，前缀长度（{@code `col`(10)}）不影响取列名，表达式索引取不到列名返回 null；
+ * 结果去向：由 {@link splitCreateTable} 与自增列集合比对决定该 KEY 是否延后。</p>
+ *
+ * @param {string} line 索引定义行
+ * @returns {string|null}
+ */
+function firstKeyColumn(line) {
+  const match = /^\s+KEY\s+`(?:[^`]|``)+`\s*\(\s*`((?:[^`]|``)+)`/.exec(line);
+  return match ? match[1].replace(/``/g, '`').toLowerCase() : null;
 }
 
 /**
