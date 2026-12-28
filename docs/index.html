@@ -124,48 +124,59 @@
     align-items:center; justify-content:center; text-align:center;
     padding:118px 20px 72px; overflow:hidden;
   }
-  /* 光环舞台：居中定位在外层，旋转/呼吸动画在内层，避免 transform 互相覆盖 */
+  /* 光环舞台：直径约为视口高度的 70%，居中且不压顶栏 */
   .halo-stage{
-    position:absolute; left:50%; top:50%;
-    width:min(76vmin, 740px); aspect-ratio:1; pointer-events:none;
+    position:absolute; left:50%; top:51%;
+    width:min(70vmin, 700px); aspect-ratio:1; pointer-events:none;
     transform:translate(calc(-50% + var(--px, 0px)), calc(-50% + var(--py, 0px)));
     transition:transform .5s var(--ease);
   }
-  /* 中心体积光：下缘透出青白溢光，呼应参考图光环底部的高光 */
+  /* 体积光：中心暗、下缘向外与向内同时漫射，呼吸脉冲 */
   .halo-glow{
-    position:absolute; inset:4%; border-radius:50%;
+    position:absolute; inset:-14%; border-radius:50%;
     background:
-      radial-gradient(ellipse 74% 44% at 50% 88%, rgba(84,203,255,.42), transparent 72%),
-      radial-gradient(circle at 50% 50%, rgba(43,127,255,.18) 0%, rgba(46,230,197,.10) 52%, transparent 74%);
-    filter:blur(58px); animation:haloPulse 7s ease-in-out infinite;
+      radial-gradient(ellipse 76% 34% at 50% 78%, rgba(84,203,255,.48), transparent 72%),
+      radial-gradient(circle at 50% 50%, rgba(43,127,255,.16) 44%, transparent 70%);
+    filter:blur(56px); animation:haloPulse 5.6s ease-in-out infinite;
   }
-  /* 主光环：完整高亮的白青圆环，亮区绕行并伴呼吸 */
+  /* 窄而亮的柔光带：只模糊细环外缘，避免宽灰边 */
+  .halo-bloom{
+    position:absolute; inset:0; border-radius:50%;
+    background:linear-gradient(180deg, #ffffff 0%, #f0fbff 45%, #a8e6ff 78%, #e6fbff 100%);
+    -webkit-mask:radial-gradient(farthest-side,
+      transparent calc(100% - 24px), #000 calc(100% - 12px), transparent 100%);
+            mask:radial-gradient(farthest-side,
+      transparent calc(100% - 24px), #000 calc(100% - 12px), transparent 100%);
+    filter:blur(18px);
+    animation:haloPulse 5.6s ease-in-out infinite -1.2s;
+  }
+  /* 核心光环：高亮细白线，边缘羽化，随呼吸明暗起伏 */
   .halo{
     position:absolute; inset:0; border-radius:50%;
-    background:conic-gradient(from 0deg,
-      rgba(255,255,255,.58) 0deg, #ffffff 52deg, #dff8ff 110deg,
-      rgba(84,203,255,.68) 175deg, rgba(255,255,255,.24) 240deg,
-      #e8fbff 310deg, rgba(255,255,255,.58) 360deg);
-    -webkit-mask:radial-gradient(farthest-side, transparent calc(100% - 20px), #000 calc(100% - 18px));
-            mask:radial-gradient(farthest-side, transparent calc(100% - 20px), #000 calc(100% - 18px));
-    filter:drop-shadow(0 0 10px rgba(220,248,255,.95))
-           drop-shadow(0 0 34px rgba(84,203,255,.8))
-           drop-shadow(0 0 90px rgba(43,127,255,.5));
-    animation:haloSpin 28s linear infinite, haloBreathe 6s ease-in-out infinite;
+    background:linear-gradient(180deg, #ffffff 0%, #ffffff 52%, #c8f2ff 82%, #ffffff 100%);
+    -webkit-mask:radial-gradient(farthest-side,
+      transparent calc(100% - 16px), rgba(0,0,0,.55) calc(100% - 10px),
+      #000 calc(100% - 7px), #000 calc(100% - 3px),
+      rgba(0,0,0,.55) calc(100% - 1px), transparent 100%);
+            mask:radial-gradient(farthest-side,
+      transparent calc(100% - 16px), rgba(0,0,0,.55) calc(100% - 10px),
+      #000 calc(100% - 7px), #000 calc(100% - 3px),
+      rgba(0,0,0,.55) calc(100% - 1px), transparent 100%);
+    filter:drop-shadow(0 0 10px rgba(235,250,255,.95))
+           drop-shadow(0 0 32px rgba(84,203,255,.75));
+    animation:haloPulse 5.6s ease-in-out infinite -.4s;
   }
-  /* 内层细环：极淡，增加空间纵深 */
-  .halo-inner{
-    position:absolute; inset:11%; border-radius:50%;
-    border:1px solid rgba(84,203,255,.14);
-    box-shadow:inset 0 0 80px rgba(43,127,255,.12);
-    animation:haloSpinRev 44s linear infinite;
+  /* 底部漫射：下缘最亮并向外扩散，形成上暗下亮的空间感 */
+  .halo-bottom{
+    position:absolute; left:4%; right:4%; bottom:-12%; height:38%;
+    border-radius:50%; pointer-events:none;
+    background:radial-gradient(ellipse 62% 68% at 50% 56%,
+      rgba(155,230,255,.55) 0%, rgba(84,203,255,.24) 48%, transparent 78%);
+    filter:blur(42px); animation:haloPulse 5.6s ease-in-out infinite -2.1s;
   }
-  @keyframes haloSpin{ to{ transform:rotate(360deg); } }
-  @keyframes haloSpinRev{ to{ transform:rotate(-360deg); } }
-  @keyframes haloBreathe{ 0%,100%{ opacity:.92; } 50%{ opacity:1; } }
   @keyframes haloPulse{
-    0%,100%{ opacity:.62; transform:scale(.96); }
-    50%{ opacity:.96; transform:scale(1.04); }
+    0%,100%{ opacity:.72; transform:scale(.978); }
+    50%{ opacity:1; transform:scale(1.022); }
   }
 
   .hero-content{ position:relative; z-index:2; display:flex; flex-direction:column; align-items:center; }
@@ -370,8 +381,9 @@
   <section class="hero">
     <div class="halo-stage" aria-hidden="true">
       <div class="halo-glow"></div>
+      <div class="halo-bloom"></div>
       <div class="halo"></div>
-      <div class="halo-inner"></div>
+      <div class="halo-bottom"></div>
     </div>
 
     <div class="hero-content">
