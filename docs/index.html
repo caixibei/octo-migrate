@@ -329,7 +329,7 @@
 
     <div class="nav-cta">
       <a class="pill" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">
-        <i class="dotlive"></i>v0.3.2-beta
+        <i class="dotlive"></i>v0.4.0-beta
       </a>
       <a class="pill primary" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">下载</a>
     </div>
@@ -442,6 +442,34 @@
       <article class="card">
         <span class="ico teal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg></span>
         <div>
+          <h3>先体检目标实例</h3>
+          <p>导入开始即检查缓冲池、redo 容量、<code>io_capacity</code> 与 binlog，未达建议值时给出当前值、建议值与原因——客户端解析 8 GB 只需十几秒，其余时间都在等 InnoDB 落盘。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8"/><path d="M4 12h6"/><path d="M4 17h8"/><path d="m15 6 2 2 4-4"/><path d="m15 15 2 2 4-4"/></svg></span>
+        <div>
+          <h3>激进开关逐项独立</h3>
+          <p>每个实例级调优项单独勾选，每行写明「当前值 → 导入值」「开启后的作用」「代价与风险」；未勾选项不执行任何 <code>SET GLOBAL</code>，导入结束后按原值恢复。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico teal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/><path d="m9 4-3 4 3 4"/><path d="m15 10 3 4-3 4"/></svg></span>
+        <div>
+          <h3>二级索引延后构建</h3>
+          <p>建表先剥离普通 <code>KEY</code>（保留主键与唯一键），灌数完成后并发 <code>ALTER TABLE</code> 一次性排序构建；外键、分区表与非 InnoDB 表保持原有方式。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico teal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg></span>
+        <div>
+          <h3>提交阈值按 redo 收紧</h3>
+          <p>单事务上限取「所选档位」与「redo 容量 1/4」的较小值：redo 写满一圈时 InnoDB 会阻塞全部写入等 checkpoint，事务越大越容易踩到，日志会说明实际生效值。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6l-7-3z"/><path d="m9 12 2 2 4-4"/></svg></span>
+        <div>
           <h3>连接调优后可恢复</h3>
           <p>导入前探测服务器、按需应用会话与全局参数，结束后恢复原设置，并附三套最小权限预设；同时提示目标端 <code>sql_mode</code>、大小写规则与时区相对 dump 源版本的差异。</p>
         </div>
@@ -467,7 +495,7 @@
     <div class="section-head">
       <p class="eyebrow"><span class="line"></span>HOW IT WORKS</p>
       <h2>从 dump 到行数核对</h2>
-      <p>流式扫描 → 均衡分片 → 并行导入 → 逐表核对，导入前清理与导入后脚本挂在同一流程两端。</p>
+      <p>流式扫描 → 均衡分片 → 并行导入 → 补建索引 → 逐表核对，导入前清理与导入后脚本挂在同一流程两端。</p>
     </div>
     <div class="figure-card">
       <svg viewBox="0 58 546 322" xmlns="http://www.w3.org/2000/svg" role="img"
@@ -619,7 +647,7 @@
       </nav>
     </div>
     <div class="foot-bottom">
-      <span>OctoMigrate For MySQL · v0.3.2-beta · MIT</span>
+      <span>OctoMigrate For MySQL · v0.4.0-beta · MIT</span>
       <span>Made for DBAs &amp; developers</span>
     </div>
   </footer>

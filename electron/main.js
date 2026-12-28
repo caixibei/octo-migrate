@@ -14,12 +14,12 @@ const {
   resetDatabase,
   runPostScript
 } = require('./importer/mysql');
-const { runDDL, runWorkerSlice } = require('./importer/runner');
+const { runDDL, runWorkerSlice, rebuildIndexes } = require('./importer/runner');
 const { buildPlan, splitShards } = require('./importer/planner');
 const scanCacheStore = require('./importer/scan-cache');
 const { verifyTablesParallel } = require('./importer/verify');
 const { buildGrantSql, PRESETS } = require('./importer/grant');
-const { checkEnvironment } = require('./importer/env-check');
+const { checkEnvironment, checkImportHealth } = require('./importer/env-check');
 const { checkScript, splitStatements } = require('./importer/script-check');
 const i18n = require('./i18n');
 const updater = require('./updater');
@@ -661,6 +661,12 @@ ipcMain.handle('import:start', async (event, payload) => {
       send('import:log', { level: item.level, message: t(item.key, item.params) });
     });
 
+    // 导入吞吐体检：缓冲池、redo 容量、io_capacity 不达标时，再多的 worker 也只会
+    // 在 InnoDB 内部排队；只提示与给出建议值，改配置需要用户重启实例
+    checkImportHealth(entry.probe).forEach((item) => {
+      send('import:log', { level: item.level, message: t(item.key, item.params) });
+    });
+
     // 目标库账号准备：仅在用户勾选并确认后执行 DCL，语句由 grant 模块重新生成，
     // 渲染层传来的预览文本不参与执行；失败直接终止导入，避免用户误以为账号已就绪
     if (payload.auth && payload.auth.enabled) {
@@ -748,14 +754,19 @@ ipcMain.handle('import:start', async (event, payload) => {
       });
     }
 
-    if (options.aggressive) {
+    // 逐项独立的激进开关：只处理用户勾选的参数项，未勾选项不执行任何 SET。
+    // 兼容旧渲染层：只传 aggressive=true 而没有 aggrSelected 时，按全部可用项处理
+    const aggrSelected = Array.isArray(options.aggrSelected)
+      ? options.aggrSelected
+      : (options.aggressive ? (entry.probe.aggressive || []).map((item) => item.id) : []);
+    if (options.aggressive || aggrSelected.length) {
       if (!options.aggrAuthorized) {
         await closeAll(false);
         return { ok: false, message: t('main.aggrNoAuth') };
       }
-      // 传入完整候选集合，由 applyAggressive 统一区分可用项执行与不可用项跳过说明；
+      // 传入完整候选集合与勾选的项 id，由 applyAggressive 区分可用项执行与不可用项跳过说明；
       // 不可在线修改的参数（如双写缓冲）在日志中给出明确原因而非报错
-      const result = await applyAggressive(entry.conn, entry.probe.aggressive || []);
+      const result = await applyAggressive(entry.conn, entry.probe.aggressive || [], aggrSelected);
       savedGlobals = result.applied;
       result.warnings.forEach((item) => send('import:log', {
         level: item.level || 'warn',
@@ -798,8 +809,19 @@ ipcMain.handle('import:start', async (event, payload) => {
 
     send('import:log', { level: 'info', message: t('main.ddlStart', { n: ddlRanges.length }) });
 
+    // 二级索引延后：选中表的普通索引先不建，数据灌完后一次性排序构建。
+    // 只对本次导入选中的表生效；未选中的表结构本来就不执行
+    const deferIndexTables = new Set(dataTables.map((table) => table.name));
     const ddlResult = await runDDL(payload.filePath, entry.conn, ddlRanges, {
       shouldStop: () => state.stopRequested,
+      deferIndexTables,
+      onDeferred: (info) => {
+        // 逐表提示被延后的索引数，便于导入日志核对哪些表会在灌数后补建
+        send('import:log', {
+          level: 'info',
+          message: t('main.indexDeferred', { table: info.table, n: info.keys })
+        });
+      },
       onWarning: (warning) => send('import:log', { level: 'warn', message: t(warning.key, warning.params) }),
       onProgress: (p) => emitProgress({ phase: 'DDL', done: p.done, total: p.total, statements: p.statements })
     });
@@ -819,6 +841,20 @@ ipcMain.handle('import:start', async (event, payload) => {
         stopped: true,
         durationMs: Date.now() - importStartedAt
       };
+    }
+
+    // 事务大小受 redo 容量约束：redo 写满一圈时 InnoDB 阻塞全部写入等 checkpoint，
+// 事务越大越容易触发；有效上限取用户档位与 redo 容量 1/4 的较小值（至少 1MB）
+    const redoCap = Number(entry.probe.caps.redoLogCapacity) || 0;
+    const commitCapBytes = redoCap > 0 ? Math.floor(redoCap / 4) : 0;
+    if (commitCapBytes > 0 && commitBytes > commitCapBytes) {
+      send('import:log', {
+        level: 'info',
+        message: t('main.commitCapped', {
+          set: Math.round(commitBytes / (1024 * 1024)),
+          cap: Math.max(1, Math.round(commitCapBytes / (1024 * 1024)))
+        })
+      });
     }
 
     // 表内切块：把大表的连续 INSERT 区间拆成多个分片，让同一张表也能被多个 worker 并发导入。
@@ -930,6 +966,7 @@ ipcMain.handle('import:start', async (event, payload) => {
             commitBytes,
             {
               shouldStop: () => state.stopRequested,
+              commitCapBytes,
               onBytes: (processed) => {
                 progress[index] = processed;
                 const done = progress.reduce((sum, value) => sum + value, 0);
@@ -988,6 +1025,56 @@ ipcMain.handle('import:start', async (event, payload) => {
 
     const inserts = results.reduce((sum, r) => sum + r.inserts, 0);
     const stopped = results.some((r) => r.stopped);
+
+    // 灌数完成后补建延后的二级索引：复用 worker 连接并发执行 ALTER TABLE。
+    // 被停止的导入不补建（数据不完整，索引没有意义）；停止场景在日志里说明
+    let indexRebuild = null;
+    if (ddlResult.deferredIndexes.length) {
+      if (stopped) {
+        send('import:log', { level: 'warn', message: t('main.indexSkippedStopped') });
+      } else {
+        send('import:log', {
+          level: 'info',
+          message: t('main.indexStart', { n: ddlResult.deferredIndexes.length })
+        });
+        send('import:progress', { phase: 'INDEX' });
+        // ALTER TABLE 是排序 + 批量装载型操作，并发过高会把缓冲池与 redo 一起挤占，
+        // 这里上限压在 4 条连接，与校验阶段的并发口径保持一致
+        const indexConns = workers.slice(0, 4).map((worker) => worker.conn);
+        indexRebuild = await rebuildIndexes(indexConns, ddlResult.deferredIndexes, {
+          onTable: (table, index, total) => {
+            if (index === 1 || index === total || index % 10 === 0) {
+              send('import:log', {
+                level: 'info',
+                message: t('main.indexProgress', { i: index, n: total, table })
+              });
+            }
+          }
+        });
+        if (indexRebuild.failed.length) {
+          indexRebuild.failed.forEach((item) => {
+            send('import:log', {
+              level: 'error',
+              message: t('main.indexFailed', { table: item.table, msg: item.msg })
+            });
+          });
+          send('import:log', {
+            level: 'warn',
+            message: t('main.indexPartial', {
+              ok: indexRebuild.built,
+              failed: indexRebuild.failed.length,
+              total: indexRebuild.total
+            })
+          });
+        } else {
+          send('import:log', {
+            level: 'ok',
+            message: t('main.indexDone', { n: indexRebuild.built })
+          });
+        }
+      }
+    }
+    lapPhase('main.phaseIndex');
 
     let verify = null;
     // 自定义脚本的执行结果单独回报：数据已经导入完成，脚本失败不改变导入结论
@@ -1116,6 +1203,7 @@ ipcMain.handle('import:start', async (event, payload) => {
       insertedBytes: totalBytes,
       stopped,
       verify,
+      indexRebuild,
       postScript,
       durationMs: Date.now() - importStartedAt,
       workers: workerTimings
@@ -1203,6 +1291,8 @@ function saveSettings(settings) {
     commitMB: settings.commitMB || '',
     splitMB: settings.splitMB || '',
     aggressive: !!settings.aggressive,
+    // 逐项独立的激进开关选择集（item id）；旧版本的 aggressive 布尔值在渲染层按「全选可用项」兼容
+    aggrSelected: Array.isArray(settings.aggrSelected) ? settings.aggrSelected : [],
     detailLog: !!settings.detailLog,
     authEnabled: !!settings.authEnabled,
     authAccounts: Array.isArray(settings.authAccounts) ? settings.authAccounts : [],

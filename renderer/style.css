@@ -214,11 +214,15 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .aggr-table th { color: var(--muted); font-weight: 600; }
 .aggr-table td.mono { font-variant-numeric: tabular-nums; }
 .aggr-table td.note { white-space: normal; }
-.aggr-table th:nth-child(1) { width: 38%; }
-.aggr-table th:nth-child(2), .aggr-table th:nth-child(3) { width: 140px; }
+/* 五列：开关 / 参数 / 当前值 → 导入值 / 作用 / 代价与风险 */
+.aggr-table th:nth-child(1) { width: 44px; }
+.aggr-table th:nth-child(2) { width: 22%; }
+.aggr-table th:nth-child(3) { width: 180px; }
+.aggr-table td.toggle { text-align: center; }
+.aggr-table td.toggle input { cursor: pointer; }
+.aggr-table td.toggle input:disabled { cursor: not-allowed; }
 /* 参数名与带含义的值都可能超过列宽，允许换行；说明列本就换行 */
-.aggr-table td.mono:first-child { white-space: normal; word-break: break-all; }
-.aggr-table td.mono:nth-child(2),
+.aggr-table td.mono:nth-child(2) { white-space: normal; word-break: break-all; }
 .aggr-table td.mono:nth-child(3) { white-space: normal; }
 .aggr-table tr:first-child th { border-top: none; }
 .aggr-table .na { color: var(--soft); }

@@ -110,13 +110,24 @@ async function readRange(filePath, range, onStatement, hooks) {
  * （DROP/CREATE/SET/VIEW），跳过注释；结果去向：写入目标库的结构。
  * 按块背压保证内存不随文件大小增长。</p>
  *
+ * <p>二级索引延后：{@code hooks.deferIndexTables} 命中的表在建表时剥离普通二级索引
+ * （{@code KEY}，不含 {@code PRIMARY KEY} / {@code UNIQUE KEY}），返回 deferredIndexes，
+ * 由数据灌完后 {@link rebuildIndexes} 一次性排序构建。理由：随插随建索引是
+ * 随机写 B+ 树并受缓冲池限制反复落盘；全量数据就位后建索引可顺序扫描 + 排序批量装载，
+ * 大表上是数倍差距。UNIQUE KEY 保持内联——它承载唯一性语义，延后会把「导入时的
+ * 重复键」推迟到补建阶段才暴露。</p>
+ *
  * <p>进度：按已读字节回传；停止：语句间检查 shouldStop。</p>
+ *
+ * @returns {Promise<{statements:number, stopped:boolean, deferredIndexes:Array<{table:string, alter:string}>}>}
  */
 async function runDDL(filePath, conn, ranges, hooks) {
   const total = ranges.reduce((sum, range) => sum + (range.end - range.start), 0);
   let processed = 0;
   let statements = 0;
   let stopped = false;
+  const deferredIndexes = [];
+  const deferTables = hooks && hooks.deferIndexTables ? hooks.deferIndexTables : null;
 
   for (const range of ranges) {
     if (stopped || (hooks.shouldStop && hooks.shouldStop())) {
@@ -128,9 +139,27 @@ async function runDDL(filePath, conn, ranges, hooks) {
       if (/^\s*INSERT\s+INTO\s/i.test(stmt)) {
         return;
       }
+
+      // 只有建表语句会被拆分索引；其余语句原样执行
+      let toRun = stmt;
+      const create = deferTables ? splitCreateTable(stmt) : null;
+      if (create && deferTables.has(create.table)) {
+        toRun = create.create;
+        if (!create.alter) {
+          // 剥离后没有可延后的索引（如只有主键/唯一键），按原语句执行
+          toRun = stmt;
+        }
+      }
+
       try {
-        await conn.query(stmt);
+        await conn.query(toRun);
         statements += 1;
+        if (create && toRun !== stmt && create.alter) {
+          deferredIndexes.push({ table: create.table, alter: create.alter });
+          if (hooks.onDeferred) {
+            hooks.onDeferred({ table: create.table, keys: create.keys });
+          }
+        }
       } catch (err) {
         // 部分导入时视图依赖的表可能不存在，视图失败只告警，不中断整批结构
         if (/^\s*CREATE/i.test(stmt) && /\bVIEW\b/i.test(stmt) && hooks.onWarning) {
@@ -161,7 +190,127 @@ async function runDDL(filePath, conn, ranges, hooks) {
     }
   }
 
-  return { statements, stopped };
+  return { statements, stopped, deferredIndexes };
+}
+
+function quoteId(name) {
+  return '`' + String(name).replace(/`/g, '``') + '`';
+}
+
+/**
+ * 解析 CREATE TABLE 语句，拆出普通二级索引定义。
+ *
+ * <p>数据来源：dump 中单条 CREATE TABLE 原文；处理：按行识别 {@code KEY `name` (...)}
+ * 定义（不匹配 PRIMARY KEY / UNIQUE KEY / FULLTEXT / SPATIAL / CONSTRAINT），
+ * 从建表体中移除并拼成一条 ALTER TABLE；结果去向：{@link runDDL} 用剥离后的建表语句
+ * 建表，并把 alter 交给 {@link rebuildIndexes} 在灌数后执行。</p>
+ *
+ * <p>边界与安全规则：
+ * <ul>
+ *   <li>不是 CREATE TABLE 时返回 null；</li>
+ *   <li>含 {@code FOREIGN KEY} / {@code CONSTRAINT} 的表不拆分——InnoDB 需要子表外键列上的索引，
+ *       被剥离后会在建表时自动补建一个同名索引，与后续补建形成重复索引；</li>
+ *   <li>含 {@code PARTITION} 的表不拆分——分区表的 ALTER 可能重建全部分区，代价不可控；</li>
+ *   <li>非 InnoDB 引擎不拆分——MyISAM 的索引构建行为与并发写入语义不同；</li>
+ *   <li>没有可剥离的 KEY 时 alter 为空串，调用方按原语句执行。</li>
+ * </ul>
+ *
+ * <p>移除行后若建表体最后一项带逗号，删掉该逗号保证语法有效。</p>
+ *
+ * @param {string} stmt 单条语句原文
+ * @returns {{table:string, create:string, alter:string, keys:number}|null}
+ */
+function splitCreateTable(stmt) {
+  const head = /^\s*CREATE\s+TABLE\s+`((?:[^`]|``)+)`/i.exec(stmt);
+  if (!head) {
+    return null;
+  }
+  // 外键、分区、非 InnoDB：延后建索引会改变语义或代价不可控，保持原语句
+  if (/FOREIGN\s+KEY|CONSTRAINT|PARTITION\s+BY/i.test(stmt)) {
+    return null;
+  }
+  if (!/ENGINE\s*=\s*InnoDB/i.test(stmt)) {
+    return null;
+  }
+  const table = head[1].replace(/``/g, '`');
+  const lines = stmt.split('\n');
+  const kept = [];
+  const adds = [];
+
+  for (const line of lines) {
+    // 普通二级索引：行首缩进后直接是 KEY `名称`；PRIMARY/UNIQUE/FULLTEXT/SPATIAL 均不匹配
+    if (/^\s+KEY\s+`/.test(line)) {
+      adds.push('ADD ' + line.trim().replace(/,\s*$/, ''));
+      continue;
+    }
+    kept.push(line);
+  }
+
+  if (!adds.length) {
+    return { table, create: stmt, alter: '', keys: 0 };
+  }
+
+  // 移除中间行后，最后一条定义可能仍带逗号；从表体末尾向前跳过收尾的 `)` 行与空行，
+  // 找到最后一条真实定义行去掉尾逗号（CRLF 下该行末尾带 \r，replace 的 \s* 一并覆盖）
+  for (let i = kept.length - 1; i >= 0; i -= 1) {
+    if (/^\s*\)/.test(kept[i]) || !kept[i].trim()) {
+      continue;
+    }
+    kept[i] = kept[i].replace(/,\s*$/, '');
+    break;
+  }
+
+  return {
+    table,
+    create: kept.join('\n'),
+    alter: 'ALTER TABLE ' + quoteId(table) + ' ' + adds.join(', '),
+    keys: adds.length
+  };
+}
+
+/**
+ * 灌数完成后一次性补建被延后的二级索引。
+ *
+ * <p>数据来源：{@link runDDL} 返回的 deferredIndexes；处理：多连接并发执行各自的
+ * ALTER TABLE，每条 ALTER 把该表全部待建索引合并成一次排序构建；结果去向：
+ * 索引写回目标库，成功/失败明细交给调用方写日志（失败不回滚已导入的数据）。</p>
+ *
+ * <p>并发上限由调用方按连接数控制；本函数按连接逐个取任务，单个失败不影响其它表。</p>
+ *
+ * @param {Array<import('mysql2/promise').Connection>} conns 已切到目标库的连接
+ * @param {Array<{table:string, alter:string}>} items 待补建索引
+ * @param {{onTable?:(name:string,index:number,total:number)=>void}} [hooks]
+ * @returns {Promise<{total:number, built:number, failed:Array<{table:string,msg:string}>}>}
+ */
+async function rebuildIndexes(conns, items, hooks) {
+  const list = Array.isArray(items) ? items.slice() : [];
+  const failed = [];
+  let built = 0;
+  let cursor = 0;
+
+  async function worker(conn) {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= list.length) {
+        return;
+      }
+      const item = list[index];
+      if (hooks && hooks.onTable) {
+        hooks.onTable(item.table, index + 1, list.length);
+      }
+      try {
+        await conn.query(item.alter);
+        built += 1;
+      } catch (err) {
+        // 单个表的索引补建失败不阻断其余表：数据已导入，缺索引的表需要在结果中明确告知
+        failed.push({ table: item.table, msg: err.message });
+      }
+    }
+  }
+
+  await Promise.all(conns.map((conn) => worker(conn)));
+  return { total: list.length, built, failed };
 }
 
 /**
@@ -187,6 +336,14 @@ async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
   let stopped = false;
   let batch = [];
   let batchBytes = 0;
+
+  // 单事务提交上限：调用方传入的 commitBytes 是档位上限，但事务大小不能超过
+  // redo 容量的 1/4——redo 写满一圈时 InnoDB 会阻塞所有写入等 checkpoint，
+  // 事务越大越容易触发。主进程按服务端 redo 容量算好上限后通过 hooks 传入
+  const effectiveCommitBytes = Math.max(
+    1024 * 1024,
+    Math.min(commitBytes, Math.floor(Number(hooks.commitCapBytes) || commitBytes))
+  );
 
   /**
    * 把当前批语句一次性发到连接上并等待整批完成。
@@ -233,7 +390,7 @@ async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
     inserts += statements.length;
     pending += bytes;
 
-    if (pending >= commitBytes) {
+    if (pending >= effectiveCommitBytes) {
       await conn.query('COMMIT');
       pending = 0;
     }
@@ -291,4 +448,11 @@ async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
   return { inserts, processed, stopped };
 }
 
-module.exports = { runDDL, runWorkerSlice, readRange, forEachLine };
+module.exports = {
+  runDDL,
+  runWorkerSlice,
+  rebuildIndexes,
+  splitCreateTable,
+  readRange,
+  forEachLine
+};

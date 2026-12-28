@@ -31,11 +31,15 @@
   var splitSel = document.getElementById('splitSel');
   var verifyChk = document.getElementById('verifyChk');
   var detailLogChk = document.getElementById('detailLogChk');
-  var aggrEl = document.getElementById('aggr');
+  // 逐项独立的激进开关：容器内每个 <input class="aggr-item"> 对应一个实例级参数项
   var aggrBox = document.getElementById('aggrBox');
   var aggrHint = document.getElementById('aggrHint');
   var aggrTable = document.getElementById('aggrTable');
   var aggrAuth = document.getElementById('aggrAuth');
+  // 逐项独立开关的勾选集合（item id 数组）；只在探测后渲染开关、保存时写回配置
+  var aggrSelection = [];
+  // 旧版本配置只有 aggressive=true 时，等探测结果回来再展开为全选可用项
+  var aggrLegacyAll = false;
   var resetEnable = document.getElementById('resetEnable');
   var resetBox = document.getElementById('resetBox');
   var resetLoadBtn = document.getElementById('resetLoad');
@@ -689,7 +693,8 @@
       workerCount: workerSel.value,
       commitMB: commitSel.value,
       splitMB: splitSel.value,
-      aggressive: aggrEl.checked,
+      aggressive: aggrSelected().length > 0,
+      aggrSelected: aggrSelected(),
       detailLog: detailLogChk.checked,
       authEnabled: authEnable.checked,
       grantEnabled: grantEnable.checked,
@@ -745,7 +750,13 @@
       else { s.commitMB = ''; }
       if (s.splitMB && accepts(splitSel, s.splitMB)) { splitSel.value = s.splitMB; }
       else { s.splitMB = ''; }
-      aggrEl.checked = !!s.aggressive;
+      // 激进模式逐项开关：新配置读 aggrSelected；旧版本只有 aggressive 布尔值时，
+      // 先记住兼容标记，等探测到参数清单后再展开为「全选可用项」
+      if (Array.isArray(s.aggrSelected)) {
+        aggrSelection = s.aggrSelected.slice();
+      } else if (s.aggressive) {
+        aggrLegacyAll = true;
+      }
       detailLogChk.checked = !!s.detailLog;
       renderAggr();
       authEnable.checked = !!s.authEnabled;
@@ -1348,8 +1359,10 @@
       var resetBlocked = resetEnable.checked && (!resetConfirm.checked || !resetChosen);
       var scriptMissing = scriptEnable.checked && !scriptValue().trim();
       var scriptBlocked = scriptMissing || (scriptEnable.checked && !scriptConfirm.checked);
-      var blocked = (aggrEl.checked && (!probed || !aggrAuth.checked)) ||
-        authBlocked || grantBlocked || resetBlocked || scriptBlocked;
+      // 逐项开关：勾了任一项就必须先探测（拿到当前值）并勾选授权
+      var aggrPicked = aggrSelected().length > 0;
+      var aggrBlocked = aggrPicked && (!probed || !aggrAuth.checked);
+      var blocked = aggrBlocked || authBlocked || grantBlocked || resetBlocked || scriptBlocked;
       nextBtn.disabled = importing || !scanResult || blocked;
       if (resetBlocked) {
         footNote.textContent = resetChosen ? t('reset.needConfirm') : t('reset.needSelection');
@@ -1357,16 +1370,16 @@
         footNote.textContent = t('script.needText');
       } else if (scriptBlocked) {
         footNote.textContent = t('script.needConfirm');
-      } else if ((authBlocked || grantBlocked) && !(aggrEl.checked && !probed)) {
+      } else if ((authBlocked || grantBlocked) && !(aggrPicked && !probed)) {
         if (permMissing) { footNote.textContent = t('auth.needPermission'); }
         else if (authIncomplete) { footNote.textContent = t('auth.needComplete'); }
         else if (authEnable.checked && !authConfirm.checked) { footNote.textContent = t('auth.needConfirm'); }
         else if (grantMissing) { footNote.textContent = t('grant.needUser'); }
         else { footNote.textContent = t('grant.needConfirm'); }
       } else {
-        footNote.textContent = aggrEl.checked && !probed
+        footNote.textContent = aggrPicked && !probed
           ? t('foot.aggrProbe')
-          : (aggrEl.checked && !aggrAuth.checked ? t('foot.aggrAuth') : '');
+          : (aggrPicked && !aggrAuth.checked ? t('foot.aggrAuth') : '');
       }
     }
   }
@@ -1410,7 +1423,7 @@
         c: commitSel.value,
         split: splitSel.value === '0' ? t('opt.splitAuto') : splitSel.value + ' MB',
         verify: verifyChk.checked ? t('state.on') : t('state.off'),
-        aggr: aggrEl.checked ? t('state.on') : t('state.off'),
+        aggr: aggrSelected().length ? t('summary.aggrCount', { n: aggrSelected().length }) : t('state.off'),
         reset: resetEnable.checked ? t('state.on') : t('state.off'),
         script: scriptEnable.checked ? t('state.on') : t('state.off'),
         detail: detailLogChk.checked ? t('state.on') : t('state.off')
@@ -1511,51 +1524,93 @@
   }
 
   /**
-   * 渲染激进模式预览：每项参数当前值、目标值与是否可执行。
+   * 读取当前勾选的激进参数项 id（逐项独立开关，未勾选即完全不生效）。
+   */
+  function aggrSelected() {
+    var inputs = aggrTable.querySelectorAll('input.aggr-item');
+    // 尚未探测时表格里还没有开关：返回已保存的集合，避免其它字段触发的保存把选择清空
+    if (!inputs.length) { return aggrSelection.slice(); }
+    var list = [];
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].checked && !inputs[i].disabled) { list.push(inputs[i].getAttribute('data-id')); }
+    }
+    return list;
+  }
+
+  /**
+   * 渲染激进模式预览：每项参数一个独立开关，并写明开启后的作用与代价。
+   *
+   * <p>数据来源：第二步「测试连接」探测到的参数当前值与可执行性、已保存的勾选集合；
+   * 处理：每行是「开关 + 参数名 + 当前值 → 导入值 + 作用 + 代价」；不可执行项开关禁用；
+   * 结果去向：勾选集合参与保存、底部阻断判断与导入请求。</p>
    */
   function renderAggr() {
-    aggrBox.hidden = !aggrEl.checked;
-    if (!aggrEl.checked) { return; }
-
     aggrTable.textContent = '';
+
     if (!probed) {
       aggrHint.textContent = t('aggr.hintNoProbe');
+      aggrBox.hidden = true;
       return;
     }
-
+    aggrBox.hidden = false;
     aggrHint.textContent = t('aggr.hint');
 
+    var items = probed.aggressive || [];
+    // 旧版本只有 aggressive=true、没有逐项集合：探测结果回来后才展开为全选可用项
+    if (aggrLegacyAll && !aggrSelection.length) {
+      aggrSelection = items.filter(function (item) { return item.available; })
+        .map(function (item) { return item.id; });
+    }
+    aggrLegacyAll = false;
+    // 把已保存的选择映射到新渲染的开关上；未勾过的项保持不勾（默认全关）
+    var chosen = {};
+    aggrSelection.forEach(function (id) { chosen[id] = true; });
+
     var head = document.createElement('tr');
-    [t('aggr.param'), t('aggr.current'), t('aggr.target'), t('aggr.note')].forEach(function (text) {
+    [t('aggr.enable'), t('aggr.param'), t('aggr.value'), t('aggr.effect'), t('aggr.impact')].forEach(function (text) {
       var th = document.createElement('th');
       th.textContent = text;
       head.appendChild(th);
     });
     aggrTable.appendChild(head);
 
-    (probed.aggressive || []).forEach(function (item) {
+    items.forEach(function (item) {
       var tr = document.createElement('tr');
+
+      var toggle = document.createElement('td');
+      toggle.className = 'toggle';
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'aggr-item';
+      box.setAttribute('data-id', item.id);
+      box.checked = !!chosen[item.id];
+      box.disabled = !item.available;
+      toggle.appendChild(box);
+
       var name = document.createElement('td');
       name.className = 'mono';
       name.textContent = item.name;
 
-      var current = document.createElement('td');
-      current.className = 'mono';
-      current.textContent = item.current === null ? '—' : formatAggrValue(item.name, item.current);
+      var value = document.createElement('td');
+      value.className = 'mono' + (item.available ? '' : ' na');
+      var currentText = item.current === null ? '—' : formatAggrValue(item.name, item.current);
+      value.textContent = item.available
+        ? currentText + ' → ' + formatAggrValue(item.name, item.target)
+        : currentText + ' · ' + t('aggr.na');
 
-      var target = document.createElement('td');
-      target.className = 'mono' + (item.available ? '' : ' na');
-      target.textContent = item.available ? formatAggrValue(item.name, item.target) : t('aggr.na');
+      var effect = document.createElement('td');
+      effect.className = 'note';
+      effect.textContent = t(item.effectKey);
 
-      var note = document.createElement('td');
-      note.className = item.available ? 'note' : 'note na';
-      // 不可改项优先展示该参数专属原因（如双写缓冲禁止在线关闭），未提供专属 key 时用通用说明
-      note.textContent = item.available ? t(item.noteKey) : t(item.skipNoteKey || 'aggr.naNote');
+      var impact = document.createElement('td');
+      impact.className = 'note';
+      impact.textContent = item.available ? t(item.impactKey) : t(item.skipNoteKey || 'aggr.naNote');
 
+      tr.appendChild(toggle);
       tr.appendChild(name);
-      tr.appendChild(current);
-      tr.appendChild(target);
-      tr.appendChild(note);
+      tr.appendChild(value);
+      tr.appendChild(effect);
+      tr.appendChild(impact);
       aggrTable.appendChild(tr);
     });
   }
@@ -1875,9 +1930,12 @@
   });
   tableSearch.addEventListener('input', renderTableList);
   tableWrap.addEventListener('click', onSortClick);
-  aggrEl.addEventListener('change', function () {
+  // 逐项开关变化：勾选集合写入 aggrSelection 并保存，再刷新按钮态与摘要
+  aggrTable.addEventListener('change', function (event) {
+    if (!event.target || event.target.className.indexOf('aggr-item') < 0) { return; }
+    aggrSelection = aggrSelected();
+    if (!aggrSelection.length) { aggrAuth.checked = false; }
     scheduleSave();
-    renderAggr();
     updateFooter();
     if (step === 2) { updateSummary(); }
   });
@@ -2097,6 +2155,12 @@
       return;
     }
 
+    // 索引补建阶段：进度沿用已 100% 的灌数结果，只切换状态文案
+    if (p.phase === 'INDEX') {
+      statState.textContent = t('run.index');
+      return;
+    }
+
     if (p.phase === 'DDL') {
       var ddlRatio = p.total ? p.done / p.total : 0;
       setProgress(ddlRatio);
@@ -2214,6 +2278,10 @@
         probed = result;
         renderProbe(result);
       }
+      // 重渲染前先收下用户在当前开关上的勾选；首次探测时表格还是空的，保留已保存的集合
+      if (aggrTable.querySelector('input.aggr-item')) {
+        aggrSelection = aggrSelected();
+      }
       renderAggr();
       updateFooter();
     } catch (err) {
@@ -2235,7 +2303,8 @@
       return;
     }
 
-    var aggressive = aggrEl.checked;
+    var aggrPicked = aggrSelected();
+    var aggressive = aggrPicked.length > 0;
     if (aggressive) {
       if (!probed) {
         log(t('log.aggrProbe'), 'warn');
@@ -2319,6 +2388,8 @@
           splitMB: Number(splitSel.value) || 0,
           workerCount: Number(workerSel.value) || 1,
           aggressive: aggressive,
+          // 逐项独立开关：把勾选的项 id 一并提交，主进程只对命中的项执行 SET GLOBAL
+          aggrSelected: aggrPicked,
           aggrAuthorized: aggressive && aggrAuth.checked,
           verify: verifyChk.checked,
           detailLog: detailLogChk.checked,

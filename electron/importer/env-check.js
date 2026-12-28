@@ -69,6 +69,76 @@ function checkEnvironment(source, probe, caseCollisions) {
   return notes;
 }
 
+// 导入吞吐体检的判定阈值。口径与 why 文案一一对应：
+// bufferPool < 1GB、redo < 512MB、io_capacity < 1000 时，导入期间的写入会在
+// InnoDB 内部排队（redo 写满、刷脏带宽不足），并发 worker 越多排队越明显。
+const HEALTH = {
+  minBufferPool: 1024 * 1024 * 1024,
+  minRedo: 512 * 1024 * 1024,
+  minIoCapacity: 1000
+};
+
+/**
+ * 目标实例的导入吞吐体检（只读、不阻断）。
+ *
+ * <p>业务目的：把「导入慢」从客户端参数问题变成实例配置问题摆在用户面前。
+ * 客户端解析 7.9GB dump 只需约 25 秒，其余耗时都在等 InnoDB 落盘；
+ * 缓冲池、redo 容量与 io_capacity 三项不达标时，加更多 worker 只会加重排队。</p>
+ *
+ * <p>数据来源：{@link probeServer} 读到的 caps.bufferPoolBytes / redoLogCapacity /
+ * ioCapacity / logBin；处理：逐项比对阈值，未达标的项产出一条 warn 及建议值；
+ * 结果去向：导入日志（不阻断导入，改配置需要用户重启实例）。</p>
+ *
+ * @param {{caps?:Object, aggressive?:Array}} probe 目标实例探测结果
+ * @returns {Array<{level:string,key:string,params:Object}>}
+ */
+function checkImportHealth(probe) {
+  const notes = [];
+  const caps = (probe && probe.caps) || {};
+
+  const bufferPool = Number(caps.bufferPoolBytes) || 0;
+  if (bufferPool && bufferPool < HEALTH.minBufferPool) {
+    notes.push({
+      level: 'warn',
+      key: 'env.healthBufferPool',
+      params: { cur: formatMB(bufferPool), rec: '6G–8G' }
+    });
+  }
+
+  const redo = Number(caps.redoLogCapacity) || 0;
+  if (redo && redo < HEALTH.minRedo) {
+    notes.push({
+      level: 'warn',
+      key: 'env.healthRedo',
+      params: { cur: formatMB(redo), rec: '2G' }
+    });
+  }
+
+  const io = Number(caps.ioCapacity) || 0;
+  if (io && io < HEALTH.minIoCapacity) {
+    notes.push({
+      level: 'warn',
+      key: 'env.healthIo',
+      params: { cur: String(io), rec: '2000 / 8000' }
+    });
+  }
+
+  // binlog 开启时每次提交多一次 fsync；这不是错误配置，只提示可用开关省掉
+  if (String(caps.logBin || '').toUpperCase() === 'ON') {
+    notes.push({ level: 'info', key: 'env.healthBinlog', params: {} });
+  }
+
+  if (!notes.length) {
+    notes.push({ level: 'info', key: 'env.healthOk', params: {} });
+  }
+  return notes;
+}
+
+function formatMB(bytes) {
+  const mb = Number(bytes) / (1024 * 1024);
+  return mb >= 1024 ? (mb / 1024).toFixed(0) + ' GB' : Math.round(mb) + ' MB';
+}
+
 /**
  * 取主次版本号：`8.0.35` 与 `8.0.46` 都归为 `8.0`。
  */
@@ -77,4 +147,4 @@ function versionHead(version) {
   return match ? match[1] + '.' + match[2] : '';
 }
 
-module.exports = { checkEnvironment };
+module.exports = { checkEnvironment, checkImportHealth };

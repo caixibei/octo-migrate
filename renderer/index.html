@@ -130,7 +130,6 @@
           </label>
           <label class="check inline"><input type="checkbox" id="verifyChk" checked> <span data-i18n="opt.verify">导入后校验行数</span></label>
           <label class="check inline"><input type="checkbox" id="detailLogChk"> <span data-i18n="opt.detailLog">详细日志</span> <span class="opt-hint" data-i18n="opt.detailLogHint">（详细日志输出可能会拖慢导入速度）</span></label>
-          <label class="check inline"><input type="checkbox" id="aggr"> <span data-i18n="opt.aggr">激进模式</span></label>
           <label class="check inline"><input type="checkbox" id="authEnable"> <span data-i18n="auth.enable">创建账号</span></label>
           <label class="check inline"><input type="checkbox" id="grantEnable"> <span data-i18n="grant.enable">授权已有账号</span></label>
           <label class="check inline"><input type="checkbox" id="resetEnable"> <span data-i18n="reset.enable">导入前删除数据库</span></label>
@@ -163,7 +162,7 @@
           <label class="check danger"><input type="checkbox" id="grantConfirm"> <span data-i18n="grant.confirm">我确认执行以上 SQL（作用于目标库）</span></label>
         </div>
 
-        <div class="aggr-box" id="aggrBox" hidden>
+        <div class="aggr-box" id="aggrBox">
           <div class="aggr-hint" id="aggrHint"></div>
           <table class="aggr-table" id="aggrTable"></table>
           <label class="check danger"><input type="checkbox" id="aggrAuth"> <span data-i18n="aggr.auth">我了解以上参数作用于整个实例，并授权执行，导入结束后自动恢复</span></label>

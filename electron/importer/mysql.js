@@ -2,27 +2,41 @@ const mysql = require('mysql2/promise');
 const { splitStatements } = require('./script-check');
 
 /**
- * 激进模式候选参数。
+ * 激进模式候选参数（逐项独立开关）。
  *
- * <p>全部是实例级 GLOBAL 参数，导入前记录原值，导入结束后逐项恢复；
- * 任一项不可用时不执行任何语句并产出一条说明（info 级），单项设置失败记告警，均不阻断导入。</p>
+ * <p>业务目的：让用户在导入期单独选择每一个实例级调优项，而不是一揽子开启。
+ * 每项都带 {@code effectKey}（开启后起什么作用）与 {@code impactKey}（代价与风险），
+ * 界面按项展示，用户可只勾其中一项。</p>
+ *
+ * <p>数据来源：服务端 {@code SHOW VARIABLES} 探测到的当前值；
+ * 处理：导入前逐项记录原值并 SET GLOBAL，导入结束后按原值恢复；
+ * 结果去向：单项不可用时不执行任何语句并产出一条说明（info 级），单项设置失败记告警，均不阻断导入。</p>
  */
 const AGGRESSIVE_ITEMS = [
   {
+    id: 'flush',
     name: 'innodb_flush_log_at_trx_commit',
     target: '2',
+    effectKey: 'aggr.effectFlush',
+    impactKey: 'aggr.impactFlush',
     noteKey: 'aggr.noteFlush'
   },
   {
+    id: 'binlog',
     name: 'sync_binlog',
     target: '0',
+    effectKey: 'aggr.effectBinlog',
+    impactKey: 'aggr.impactBinlog',
     noteKey: 'aggr.noteBinlog'
   },
   {
+    id: 'doublewrite',
     // 双写缓冲不在线关闭：8.0.30 起仅支持 ON / DETECT_AND_RECOVER / DETECT_ONLY 互切，
     // 目标值保持 null 表示该项只展示当前值并提示跳过，不参与 SET GLOBAL
     name: 'innodb_doublewrite',
     target: null,
+    effectKey: 'aggr.effectDoublewrite',
+    impactKey: 'aggr.impactDoublewrite',
     noteKey: 'aggr.noteDoublewrite',
     skipKey: 'main.aggrSkipDoublewrite',
     skipNoteKey: 'aggr.naNoteDoublewrite'
@@ -142,7 +156,13 @@ async function probeServer(conn) {
     parallelSameTable: variables.get('innodb_autoinc_lock_mode') === '2',
     autoincLockMode: variables.get('innodb_autoinc_lock_mode') || 'unknown',
     // 缓冲池大小用于评估切块并发的收益上限，仅展示与日志用，不作为阻断条件
-    bufferPoolBytes: Number(variables.get('innodb_buffer_pool_size')) || 0
+    bufferPoolBytes: Number(variables.get('innodb_buffer_pool_size')) || 0,
+    // 以下三项是导入吞吐的硬约束：redo 容量决定单事务能有多大，
+    // io_capacity 决定刷脏与预读的带宽上限，binlog 决定每次提交是否多一次 fsync。
+    // 只读取展示与体检，不在此处修改
+    redoLogCapacity: Number(variables.get('innodb_redo_log_capacity')) || 0,
+    ioCapacity: Number(variables.get('innodb_io_capacity')) || 0,
+    logBin: String(variables.get('log_bin') || '')
   };
 
   const aggressive = AGGRESSIVE_ITEMS.map((item) => {
@@ -150,12 +170,15 @@ async function probeServer(conn) {
     // 双写缓冲只支持在线在 ON / DETECT_AND_RECOVER / DETECT_ONLY 之间切换，
     // 官方明确禁止在线从开启态切到 OFF（会失去数据页内容恢复保护）。
     // 双写缓冲是实例级参数，在线关闭会让同实例其它库同时失去崩溃页修复能力，
-    // 因此激进模式始终不修改它，在界面按「不可改」展示并在导入日志说明跳过原因。
+    // 因此本项始终标记为不可执行，在界面按「不可改」展示并说明原因。
     const supported = item.name !== 'innodb_doublewrite' && item.target !== null;
     return {
+      id: item.id,
       name: item.name,
       current: hasVar ? variables.get(item.name) : null,
       target: item.target,
+      effectKey: item.effectKey,
+      impactKey: item.impactKey,
       noteKey: item.noteKey,
       skipKey: item.skipKey || 'main.aggrProbeSkip',
       skipNoteKey: item.skipNoteKey || 'aggr.naNote',
@@ -339,15 +362,21 @@ async function createImportConnection(config) {
 /**
  * 应用激进模式参数。
  *
- * <p>数据来源：用户在前端勾选并授权、由 {@link probeServer} 探测得到的参数候选集合（含可用与不可用项）；
- * 处理：不可用项不执行任何 SQL、只产出 info 级跳过说明；可用项逐项 SET GLOBAL 并记录导入前值，
+ * <p>数据来源：用户在前端逐项勾选并授权、由 {@link probeServer} 探测得到的参数候选集合（含可用与不可用项）；
+ * 处理：只处理 {@code selectedIds} 命中的项——未勾选项完全不动（既不 SET 也不产出日志）；
+ * 勾选但不可用的项不执行任何 SQL、只产出 info 级跳过说明；可用项逐项 SET GLOBAL 并记录导入前值，
  * 单项失败记 warn 告警后继续后续项；结果去向：applied 交给导入结束时恢复，warnings 交给调用方按各自 level 输出。</p>
  */
-async function applyAggressive(conn, items) {
+async function applyAggressive(conn, items, selectedIds) {
   const applied = [];
   const warnings = [];
+  // 逐项独立开关：只处理用户勾选的项；未传选择集时按「全部可用项」处理（兼容旧调用）
+  const selected = Array.isArray(selectedIds) ? new Set(selectedIds) : null;
 
   for (const item of items || []) {
+    if (selected && !selected.has(item.id)) {
+      continue;
+    }
     if (!item.available) {
       // 跳过不可用参数分支：参数名 item.name、原因由 skipKey 说明，走向为保持实例原值继续下一项
       warnings.push({

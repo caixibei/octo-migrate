@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.2--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.4.0--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -45,6 +45,7 @@
 
 - [📖 简介](#intro)
 - [✨ 特性](#features)
+- [🚀 0.4.0-beta 导入性能](#changelog-0.4.0)
 - [🩹 0.3.1-beta 界面修复](#changelog-0.3.1)
 - [🧹 0.3.2-beta 排版修复](#changelog-0.3.2)
 - [🔄 工作流程](#workflow)
@@ -52,6 +53,7 @@
 - [📦 打包分发](#dist)
 - [🗂️ 目录结构](#structure)
 - [🔐 权限预设](#grants)
+- [🧩 目标实例配置建议](#instance-tuning)
 - [⚠️ 使用须知](#cautions)
 - [🔒 软件说明](#privacy)
 - [🛡️ 免责声明](#disclaimer)
@@ -81,10 +83,12 @@
 | 🧩 **均衡分片** | 按表数据字节量以 LPT（最长处理时间优先）近似分配到多个 worker，避免单张大表拖尾 |
 | 🚀 **并行导入** | 各 worker 按偏移区间独立读取并执行，以块级背压控制内存上限；并发最高 32，提交阈值 10–500 MB，大表可按目标分片大小（64–1024 MB 或自动）切块后同表并发写入 |
 | 🧮 **宿主机推荐值** | 并发 worker、提交阈值、分片大小三个下拉框按本机核数与内存自动标注「（推荐）」项并显示依据 |
-| ⏱️ **导入计时与阶段耗时** | 运行页左下角实时显示已用时（时:分:秒）；导入结束时日志末尾汇总各阶段耗时（扫描 / 删库 / 连接与授权 / 结构 / 分片 / 灌数 / 校验 / 自定义脚本 / 收尾 / 总计） |
+| ⏱️ **导入计时与阶段耗时** | 运行页左下角实时显示已用时（时:分:秒）；导入结束时日志末尾汇总各阶段耗时（扫描 / 删库 / 连接与授权 / 结构 / 分片 / 灌数 / 索引 / 校验 / 自定义脚本 / 收尾 / 总计） |
 | 📜 **详细日志** | 可开启逐条输出 worker 执行的 INSERT 语句，成功绿色、失败红色，单行省略显示（超出容器宽度才出现省略号），不设条数上限；默认关闭，避免拖慢导入 |
 | ✅ **导入校验** | 导入后逐表 `COUNT(*)`，与扫描阶段按 INSERT 元组累计的预期行数比对，输出差异清单 |
-| 🔧 **连接探测与调优** | 导入前探测服务器，按需应用导入参数，结束后恢复原有全局设置 |
+| 🔧 **连接探测与调优** | 导入前探测服务器，按项应用导入参数，结束后恢复原有全局设置；每项独立开关并标明作用与代价 |
+| 🩺 **实例配置体检** | 导入开始时检查目标实例的 `innodb_buffer_pool_size`、`innodb_redo_log_capacity`、`innodb_io_capacity` 与 binlog 状态，未达导入建议值时在日志给出当前值、建议值与原因（不阻断，改配置需重启实例） |
+| 🗂️ **二级索引延后构建** | 大表建表时先剥离普通二级索引（保留主键与唯一键），数据灌完后一次性 `ALTER TABLE` 排序构建；外键、分区表与非 InnoDB 表保持原有建表方式 |
 | 🧭 **实例差异提示** | 对比 dump 头部源版本与目标实例的 `sql_mode`（`ONLY_FULL_GROUP_BY` / `STRICT_TRANS_TABLES`）、大小写规则、时区与排序规则，把「导入成功但应用跑不通」的配置差异提前写进日志 |
 | 🧹 **导入前清理** | 从目标实例读取库清单，勾选要删除的旧库即自动预览将执行的 `REVOKE` / `DROP DATABASE` 语句；删除前先收回库级与表级授权，再 `DROP DATABASE`（需二次确认） |
 | 🧽 **导入后收尾** | 内置 SQL 高亮编辑器执行自定义语句（例如抹掉真实邮箱），可记住脚本；拦截 `mysql` 命令行、`DELIMITER` 与 `USE`，避免脚本作用到错误的库；建号、授权与自定义脚本逐条输出执行日志（密码脱敏） |
@@ -93,6 +97,15 @@
 | 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`）；关于弹窗免责声明为「加粗标题 + 编号条例」结构，中英文案同步 |
 
 ---
+
+<a name="changelog-0.4.0"></a>
+## 🚀 0.4.0-beta 导入性能（2026-12-28）
+
+- 🩺 **目标实例体检**：导入开始时检查 `innodb_buffer_pool_size`、`innodb_redo_log_capacity`、`innodb_io_capacity` 与 binlog 状态，未达建议值时在日志给出当前值、建议值与原因（不阻断；改配置需重启实例）。
+- 🎛️ **激进开关逐项独立**：原来一个总开关拆成按参数项勾选，每行写明「当前值 → 导入值」「开启后的作用」「代价与风险」；未勾选项不执行任何 `SET GLOBAL`，导入后按原值恢复。
+- 🗂️ **二级索引延后构建**：建表先剥离普通 `KEY`（保留主键与唯一键），灌数后并发 `ALTER TABLE` 一次性排序构建；含外键、分区表与非 InnoDB 表不剥离。
+- 📏 **提交阈值按 redo 收紧**：单事务上限取「档位」与「redo 容量 1/4」较小值，避免 redo 写满后全库写入被 checkpoint 限流。
+- 📊 **新增「补建索引」阶段**：进度与日志单独展示索引补建过程，逐表输出结果。
 
 <a name="changelog-0.3.1"></a>
 ## 🩹 0.3.1-beta 界面修复（2026-12-28）
@@ -118,11 +131,12 @@ flowchart LR
     C -->|跳过| E[生成本次分片计划<br/>按表字节量分配 worker]
     D --> E
     E --> F[并行执行<br/>各 worker 按区间导入]
-    F --> G[逐表校验行数<br/>输出差异清单]
-    G --> H{导入后脚本?}
-    H -->|勾选| I[执行自定义 SQL<br/>如脱敏邮箱]
-    H -->|跳过| J[恢复服务器参数]
-    I --> J
+    F --> G[补建延后的二级索引<br/>一次性排序构建]
+    G --> H[逐表校验行数<br/>输出差异清单]
+    H --> I{导入后脚本?}
+    I -->|勾选| J[执行自定义 SQL<br/>如脱敏邮箱]
+    I -->|跳过| K[恢复服务器参数]
+    J --> K
 ```
 
 ---
@@ -201,6 +215,28 @@ npm run dist
 
 ---
 
+<a name="instance-tuning"></a>
+## 🧩 目标实例配置建议
+
+导入速度主要由**目标实例**的写入能力决定：客户端解析 8 GB 级 dump 只需十几秒到半分钟，其余时间都在等 InnoDB 把数据与索引落到磁盘。加并发 worker 不能突破这个上限，实例参数不达标时反而会因为多个事务一起把 redo 写满而排队更严重——错误日志中会出现 `MY-014089`（Redo log writer is waiting for a new redo log file）与 `MY-014084`（checkpointer 落后）。工具在导入开始时会输出「导入体检」日志，逐项给出当前值与建议值；下面的参数需写入 `my.ini` 并重启实例。
+
+| 参数 | 默认值 / 典型过小值 | 建议值 | 作用与不达标的后果 |
+|---|---|---|---|
+| `innodb_buffer_pool_size` | 128M | 物理内存的 25%（30 GB 机器取 6–8G） | 数据页与二级索引页常驻内存。过小则每次索引维护都随机读写磁盘，redo checkpoint 追不上写入 |
+| `innodb_redo_log_capacity` | 100M | 2G（受 datadir 磁盘空间约束） | 崩溃恢复时可回放的日志量，决定脏页未落盘时能继续写多少。过小会在并发导入时写满并按 checkpoint 限流，并发越高排队越重 |
+| `innodb_io_capacity` / `innodb_io_capacity_max` | 200 / 2000 | NVMe SSD：2000 / 8000；SATA SSD：600–1000 / 2000 | 后台刷脏与 redo 预读的带宽标定。默认值是机械盘量级，会把写入吞吐限死在约 3–30 MB/s |
+| `innodb_log_buffer_size` | 16M | 64M | 事务日志先攒在内存再落盘，减少小写入次数 |
+| `innodb_buffer_pool_instances` | 0（自动） | 8（池 ≥ 8G 时） | 降低并发 LRU 与刷脏的锁竞争 |
+| `tmp_table_size` / `max_heap_table_size` | 16M / 16M | 256M | 导入期间大批量 GROUP/ORDER 不落磁盘临时表 |
+| `skip-log-bin` 或导入期关闭 binlog | 开启 | 导入期间关闭 | 开启时每次提交多一次 fsync；也可在工具的「激进开关」中单独开启 `sync_binlog=0`，效果限于该次导入 |
+
+> [!TIP]
+> 实例配置需要重启 MySQL 才能生效（`innodb_buffer_pool_size`、`innodb_redo_log_capacity` 等为只读启动参数）。工具的「激进开关」只能调整可在运行期修改的参数（`innodb_flush_log_at_trx_commit`、`sync_binlog`），导入结束后自动恢复原值，不改变实例配置文件。
+
+导入开始后，日志中的「导入体检」会给出不达标项与建议值，可直接按日志提示修改。
+
+---
+
 <a name="cautions"></a>
 ## ⚠️ 使用须知
 
@@ -208,6 +244,7 @@ npm run dist
 > 导入会执行 dump 中的 **DDL 与 DML**，并可能**临时调整服务器参数**。请先在测试库验证，并对目标库做好**备份**。
 
 - 📌 预期行数按 dump 中 INSERT 语句的元组数累计；通过存储过程、触发器等间接写入的数据不计入预期值，核对结果可能显示差异。
+- 📌 二级索引延后构建会改变导入期表的索引状态：建表时不带普通二级索引（保留主键与唯一键），灌数完成后再补建；若导入被停止，延后的索引不会补建，需手工执行日志中未完成表的 `ALTER TABLE ADD INDEX`。外键、分区表与非 InnoDB 表保持原有建表方式。
 - 📌 导入期间请勿对同一库并行执行其他大批量写入，避免锁等待与参数冲突。
 - 📌 连接账号仅授予完成本次导入所需的最小权限，用完建议及时回收。
 - 📌 「导入前删除数据库」**不可恢复**：会先收回所选库的库级与表级授权，再执行 `DROP DATABASE`；请确认库名与连接指向的是允许重建的环境。
