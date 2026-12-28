@@ -465,11 +465,13 @@ button.ghost.danger { color: var(--danger); border-color: #f0c2bd; }
 .modal-body { padding: 16px 18px; overflow: auto; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .about-name { font-size: 14px; color: var(--ink); }
 .about-line { font-size: 12.5px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
-/* 详细免责声明：语言包用换行分段，pre-line 保留段落与条目换行。
+/* 详细免责声明：标题加粗独立一行，条例正文按语言包内编号分段；
    英文长段落与窄窗口下允许词内断行，避免文本超出弹窗卡片 */
-.about-disclaimer {
+.about-disclaimer { min-width: 0; max-width: 100%; }
+.about-disclaimer-title { font-size: 13px; font-weight: 700; color: var(--ink); margin-bottom: 6px; }
+.about-disclaimer-body {
   white-space: pre-line; line-height: 1.75;
-  min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: normal;
+  min-width: 0; overflow-wrap: anywhere; word-break: normal;
 }
 .about-license summary { font-size: 12.5px; color: var(--accent); cursor: pointer; }
 .about-license pre {

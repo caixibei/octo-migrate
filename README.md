@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.0--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.1--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -45,6 +45,7 @@
 
 - [📖 简介](#intro)
 - [✨ 特性](#features)
+- [🩹 0.3.1-beta 界面修复](#changelog-0.3.1)
 - [🔄 工作流程](#workflow)
 - [🚀 快速开始](#quick-start)
 - [📦 打包分发](#dist)
@@ -88,7 +89,15 @@
 | 🧽 **导入后收尾** | 内置 SQL 高亮编辑器执行自定义语句（例如抹掉真实邮箱），可记住脚本；拦截 `mysql` 命令行、`DELIMITER` 与 `USE`，避免脚本作用到错误的库；建号、授权与自定义脚本逐条输出执行日志（密码脱敏） |
 | 🔐 **权限预设** | 内置开发/测试、生产运维、生产业务三套权限脚本，按环境最小化授权 |
 | 🪟 **运行视图** | 大进度数字按完成度六档配色（红 → 橙 → 黄 → 黄绿 → 绿 → 翠绿），worker 状态两列细条展示单路进度，日志四色分级（info / ok / warn / error），默认跟随最新日志、上滚查看历史时暂停、滚回底部自动恢复 |
-| 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`） |
+| 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`）；关于弹窗免责声明为「加粗标题 + 编号条例」结构，中英文案同步 |
+
+---
+
+<a name="changelog-0.3.1"></a>
+## 🩹 0.3.1-beta 界面修复（2026-12-28）
+
+- 🛡️ 关于弹窗免责声明改为「加粗标题 + 四条编号条例」结构，中英文同步；长英文段落与窄窗口下文本自动断行，不再超出弹窗卡片。
+- 📊 运行页概览统计允许数值断行，窗口 ≤900px 时自动降为两列排布，英文长文案（如 `426 tables · 35,861,470 rows match`）不再撑破容器。
 
 ---
 
