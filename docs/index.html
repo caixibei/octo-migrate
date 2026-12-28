@@ -118,27 +118,22 @@
             box-shadow:0 0 10px rgba(46,230,197,.95); animation:livePulse 2.4s ease-in-out infinite; }
   @keyframes livePulse{ 0%,100%{ opacity:.65; } 50%{ opacity:1; } }
 
-  /* ---------- Hero：光环只包裹标题与简介，按钮组与副标题留在环外下方 ---------- */
+  /* ---------- Hero：环内只放标题与简介，按钮组固定在圆环底缘之下 ---------- */
   .hero{
-    position:relative; min-height:100vh; display:flex; flex-direction:column;
-    align-items:center; justify-content:center; text-align:center;
-    padding:110px 20px 72px; overflow:hidden;
+    position:relative; min-height:100vh; text-align:center; overflow:hidden;
   }
-  /* 环心固定在首屏视觉中心（略偏上留出标题呼吸感），不随文字块移动 */
-  .ring-stage{
-    position:absolute; inset:0; width:100%; height:100%;
-    pointer-events:none; z-index:0; opacity:.82;
-  }
-  /* 光环舞台：满屏 SVG，坐标与视口一致；环心与半径由 .hero-content 实测 */
+  /* 光环舞台：满屏 SVG，坐标与视口一致；环心由 JS 按视口写入 --ring-center-y */
   .ring-stage{
     position:absolute; inset:0; width:100%; height:100%;
     pointer-events:none; z-index:0; opacity:.82;
   }
 
+  /* 标题区锚定环心垂直居中，始终落在环内；按钮组锚定环底缘之下，始终落在环外 */
   .hero-content{
-    position:relative; z-index:2; flex:0 0 auto;
+    position:absolute; left:0; right:0; top:var(--ring-center-y, 44%);
+    transform:translateY(-50%); z-index:2;
     display:flex; flex-direction:column; align-items:center;
-    width:fit-content; max-width:100%;
+    padding:0 20px;
   }
   .hero h1{
     margin:0; font-size:clamp(40px, 5.6vw, 72px); line-height:1.04; font-weight:700;
@@ -163,10 +158,11 @@
     to{ opacity:1; transform:none; }
   }
 
-  /* 环外下方：下载与源码入口 + 版本信息 */
+  /* 环外下方：下载与源码入口锚定在环底缘（--ring-bottom）之下，永远不与圆环相交 */
   .hero-lower{
-    position:relative; z-index:2; display:flex; flex-direction:column; align-items:center;
-    width:100%; margin-top:clamp(64px, 10vh, 108px);
+    position:absolute; left:0; right:0; top:var(--ring-bottom, 80%);
+    transform:translateY(clamp(16px, 3vh, 30px)); z-index:2;
+    display:flex; flex-direction:column; align-items:center; width:100%;
   }
   .hero-actions{
     display:flex; flex-wrap:wrap; justify-content:center; gap:10px;
@@ -651,8 +647,11 @@
       stage.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
       // 环心与大小取自视口（首屏视觉中心略偏上），不随文字块或按钮位置变化
       cx = W / 2;
-      cy = H * 0.44;
+      cy = H * 0.42;
       baseR = Math.min(W, H) * 0.36;
+      // 把环心与环底缘同步给布局层：标题永远居环心，按钮永远在环底缘之下
+      document.documentElement.style.setProperty('--ring-center-y', cy.toFixed(0) + 'px');
+      document.documentElement.style.setProperty('--ring-bottom', (cy + baseR).toFixed(0) + 'px');
       // 渐变锚定到环的左上与右下，使高亮侧随环尺寸与位置移动
       var x1 = cx - baseR, y1 = cy - baseR, x2 = cx + baseR, y2 = cy + baseR;
       gradStroke.setAttribute('x1', x1.toFixed(1));
