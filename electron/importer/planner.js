@@ -64,7 +64,7 @@ function splitShards(tables, opts) {
 }
 
 function buildPlan(tables, workerCount) {
-  const count = Math.max(1, Math.min(16, Math.floor(Number(workerCount)) || 1));
+  const count = Math.max(1, Math.min(32, Math.floor(Number(workerCount)) || 1));
   const sorted = tables.slice().sort((a, b) => b.bytes - a.bytes);
   const workers = [];
 

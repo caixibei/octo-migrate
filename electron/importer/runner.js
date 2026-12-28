@@ -177,6 +177,8 @@ async function runDDL(filePath, conn, ranges, hooks) {
  *
  * <p>停止：语句间检查 shouldStop；已读取并进入当前批的语句仍会执行完再退出，
  * 停止粒度最粗为一批。退出后把未提交批 COMMIT，已提交数据保留。</p>
+ *
+ * <p>日志钩子：提供 hooks.onStatement 时每条语句执行后回调一次，不提供则无额外开销。</p>
  */
 async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
   let processed = 0;
@@ -193,6 +195,9 @@ async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
    * 未处理的 Promise 拒绝；整批执行完后把第一个错误抛给调用方。失败发生时，
    * 同批已发出的语句仍会执行，这批之后的语句不再发送；未提交数据随连接关闭回滚，
    * 已提交的批次保留。</p>
+   *
+   * <p>提供 hooks.onStatement 时，每条语句按 mysql2 返回顺序回调一次执行结果
+   * （成功带结果集，失败带原始错误），供详细日志逐条输出；未提供时不增加额外包装。</p>
    */
   async function flushBatch() {
     if (!batch.length) {
@@ -204,7 +209,22 @@ async function runWorkerSlice(filePath, conn, worker, commitBytes, hooks) {
     batch = [];
     batchBytes = 0;
 
-    const settled = await Promise.allSettled(statements.map((stmt) => conn.query(stmt)));
+    const settled = await Promise.allSettled(statements.map((stmt) => {
+      const queryPromise = conn.query(stmt);
+      if (!hooks.onStatement) {
+        return queryPromise;
+      }
+      return queryPromise.then(
+        (result) => {
+          hooks.onStatement({ sql: stmt, ok: true, result: result && result[0] });
+          return result;
+        },
+        (error) => {
+          hooks.onStatement({ sql: stmt, ok: false, error });
+          throw error;
+        }
+      );
+    }));
     const failure = settled.find((item) => item.status === 'rejected');
     if (failure) {
       throw failure.reason;

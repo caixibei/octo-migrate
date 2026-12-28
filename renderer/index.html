@@ -111,14 +111,25 @@
         <div class="opt-row">
           <label><span data-i18n="opt.worker">并发 worker</span>
             <select id="workerSel">
-              <option value="2">2</option><option value="4">4</option><option value="6">6</option>
-              <option value="8" selected>8</option><option value="12">12</option><option value="16">16</option>
+              <option value="1">1</option><option value="2">2</option><option value="4">4</option>
+              <option value="6">6</option><option value="8" selected>8</option><option value="10">10</option>
+              <option value="12">12</option><option value="16">16</option><option value="20">20</option>
+              <option value="24">24</option><option value="32">32</option>
             </select>
           </label>
           <label><span data-i18n="opt.commit">提交阈值（MB）</span>
-            <select id="commitSel"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option></select>
+            <select id="commitSel"><option value="10">10</option><option value="20">20</option><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option><option value="500">500</option></select>
+          </label>
+          <label><span data-i18n="opt.split">分片大小（MB）</span>
+            <select id="splitSel">
+              <option value="0" data-i18n="opt.splitAuto" selected>自动</option>
+              <option value="64">64</option><option value="128">128</option>
+              <option value="256">256</option><option value="512">512</option>
+              <option value="1024">1024</option>
+            </select>
           </label>
           <label class="check inline"><input type="checkbox" id="verifyChk" checked> <span data-i18n="opt.verify">导入后校验行数</span></label>
+          <label class="check inline"><input type="checkbox" id="detailLogChk"> <span data-i18n="opt.detailLog">详细日志</span> <span class="opt-hint" data-i18n="opt.detailLogHint">（详细日志输出可能会拖慢导入速度）</span></label>
           <label class="check inline"><input type="checkbox" id="aggr"> <span data-i18n="opt.aggr">激进模式</span></label>
           <label class="check inline"><input type="checkbox" id="authEnable"> <span data-i18n="auth.enable">创建账号</span></label>
           <label class="check inline"><input type="checkbox" id="grantEnable"> <span data-i18n="grant.enable">授权已有账号</span></label>
@@ -163,7 +174,7 @@
           <div class="grant-toolbar">
             <button class="mini-btn" id="resetLoad" type="button" data-i18n="reset.refresh">读取数据库列表</button>
             <label class="check inline"><input type="checkbox" id="resetRevoke" checked> <span data-i18n="reset.revoke">同时收回所选库的账号授权</span></label>
-            <button class="mini-btn" id="resetPreview" type="button" data-i18n="reset.preview">预览将执行的语句</button>
+            <button class="mini-btn" id="resetPreview" type="button" data-i18n="reset.preview">刷新预览</button>
             <span class="sel-count" id="resetCount"></span>
           </div>
           <div class="grant-users" id="resetSchemas"></div>
@@ -187,14 +198,14 @@
       <div class="overview">
         <div class="ov-top">
           <span class="pct" id="pct">0%</span>
-          <span class="state" id="statState"></span>
+          <span class="state-pill" id="statState"></span>
         </div>
         <div class="big-bar"><div id="bigFill"></div></div>
         <div class="ov-stats">
-          <div><span class="k" data-i18n="stat.size">文件大小</span><span id="statSize">—</span></div>
-          <div><span class="k" data-i18n="stat.tables">表数量</span><span id="statTables">—</span></div>
-          <div><span class="k" data-i18n="stat.inserts">INSERT 语句</span><span id="statInserts">—</span></div>
-          <div><span class="k" data-i18n="stat.verify">校验</span><span id="statVerify">—</span></div>
+          <div class="stat"><span class="k" data-i18n="stat.size">文件大小</span><span class="v" id="statSize">—</span></div>
+          <div class="stat"><span class="k" data-i18n="stat.tables">表数量</span><span class="v" id="statTables">—</span></div>
+          <div class="stat"><span class="k" data-i18n="stat.inserts">INSERT 语句</span><span class="v" id="statInserts">—</span></div>
+          <div class="stat"><span class="k" data-i18n="stat.verify">校验</span><span class="v" id="statVerify">—</span></div>
         </div>
         <div class="verify-box" id="verifyBox" hidden>
           <div class="verify-h" id="verifySummary"></div>
@@ -240,8 +251,19 @@
         <button class="about-link" id="aboutReleases" type="button"></button>
         <span class="about-dot">·</span>
         <span class="about-line" id="aboutLicense"></span>
+        <span class="about-dot">·</span>
+        <span class="about-line" data-i18n="about.author">作者：蔡熙贝</span>
       </div>
       <div class="about-line" id="aboutEnv"></div>
+      <div class="about-line about-disclaimer" data-i18n="about.disclaimer">免责声明
+
+下载、安装、运行或使用本软件，即视为你已阅读、理解并同意本免责声明的全部内容；如不同意，请立即停止使用并删除本软件。
+
+本软件依据 MIT 许可证「按原样（AS IS）」提供，不附带任何明示或暗示的担保，包括但不限于适销性、特定用途适用性与不侵权担保。作为本项目的作者，本人不对使用或无法使用本软件所造成的任何直接、间接、附带、特殊、惩罚性或后果性损失承担责任，包括但不限于数据丢失、数据损坏、导入失败或导入不完整、业务中断、服务器参数变更、权限误配、安全事件、合规风险与利润损失。
+
+是否备份、是否先在测试库验证，以及在何种环境对何数据库执行导入，均由使用者自行判断并承担全部后果；本工具不构成任何形式的数据库运维建议。请仅对你有权访问、有权导入的数据库使用本工具，并确保导入行为符合所在组织的授权流程、数据合规要求与所在地法律法规；因越权访问或越权操作引发的责任由使用者自行承担。
+
+本软件依赖 Electron、mysql2、electron-updater 等开源组件，这些组件的行为与缺陷受其各自许可证与免责条款约束。本免责声明可能随版本更新而调整，以仓库中最新的 README.md 为准。</div>
       <div class="about-update">
         <button class="about-btn" id="updateCheck" type="button" data-i18n="about.checkUpdate">检查更新</button>
         <span class="about-status" id="updateStatus"></span>

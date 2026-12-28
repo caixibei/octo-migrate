@@ -28,7 +28,9 @@
 
   var workerSel = document.getElementById('workerSel');
   var commitSel = document.getElementById('commitSel');
+  var splitSel = document.getElementById('splitSel');
   var verifyChk = document.getElementById('verifyChk');
+  var detailLogChk = document.getElementById('detailLogChk');
   var aggrEl = document.getElementById('aggr');
   var aggrBox = document.getElementById('aggrBox');
   var aggrHint = document.getElementById('aggrHint');
@@ -137,8 +139,45 @@
    */
   function setScriptValue(value) {
     var text = typeof value === 'string' ? value : '';
-    if (scriptEditor) { scriptEditor.setValue(text); }
+    if (scriptEditor) { scriptEditor.setValue(text); scheduleScriptEditorHeight(); }
     else { scriptText.value = text; }
+  }
+
+  // 脚本编辑器高度随内容自适应：上下限写在 style.css 的 .script-box .CodeMirror（固定 12~20 行），
+  // 20 行以内 SQL 在框内整段展开，超过 20 行由编辑器自身滚动承接
+  var scriptHeightFrame = 0;
+  var scriptHeightTimer = 0;
+
+  /**
+   * 同步脚本编辑器高度：按已渲染内容（含自动折行）计算，并限制在 CSS 的最小/最大高度之间。
+   */
+  function syncScriptEditorHeight() {
+    if (!scriptEditor || scriptBox.offsetParent === null) { return; }
+    var wrapper = scriptEditor.getWrapperElement();
+    var style = window.getComputedStyle(wrapper);
+    var lines = wrapper.querySelector('.CodeMirror-lines');
+    if (!lines) { return; }
+    // CodeMirror 以 viewportMargin: Infinity 渲染全部行，行容器高度即完整 SQL 的渲染高度
+    var chrome = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+      + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+    var minHeight = parseFloat(style.minHeight) || 0;
+    var maxHeight = parseFloat(style.maxHeight) || Infinity;
+    var height = Math.max(minHeight, Math.min(maxHeight, Math.ceil(lines.offsetHeight + chrome)));
+    // 高度必须写成内联值：height: auto 碰到 max-height 时编辑器会裁切内容且内部滚动失效
+    if (parseFloat(wrapper.style.height) !== height) {
+      scriptEditor.setSize(null, height);
+    }
+  }
+
+  /**
+   * 合并同一帧内的高度同步请求：change 事件触发时行容器还是旧高度，延后一帧按新内容测量。
+   */
+  function scheduleScriptEditorHeight() {
+    if (scriptHeightFrame) { return; }
+    scriptHeightFrame = window.requestAnimationFrame(function () {
+      scriptHeightFrame = 0;
+      syncScriptEditorHeight();
+    });
   }
 
   /**
@@ -165,6 +204,9 @@
   var step = 0;
   var scanning = false;
   var importing = false;
+  // 导入计时起点与每秒刷新定时器：运行页左下角展示已用时，导入结束后停止
+  var importStartedAt = 0;
+  var importTimer = null;
   var selectedFile = null;
   var scanResult = null;
   var selectedTables = new Set();
@@ -182,6 +224,10 @@
   // 不写配置——库名与环境相关，持久化后误删风险大于便利
   var resetSchemaList = [];
   var resetSelected = {};
+  // 删库预览的防抖定时器与请求序号：勾选变化后自动预览，序号用于丢弃过期响应，
+  // 避免连续勾选时先发后到的旧结果覆盖当前选择
+  var resetPreviewTimer = null;
+  var resetPreviewSeq = 0;
 
   function fmtSize(bytes) {
     if (!bytes) { return '—'; }
@@ -197,28 +243,196 @@
     return m > 0 ? t('run.durMinSec', { m: m, s: s }) : t('run.durSec', { s: s });
   }
 
-  function log(msg, level) {
-    var now = new Date();
-    var ts = String(now.getHours()).padStart(2, '0') + ':' +
+  /**
+   * 把已用毫秒数格式化为 时:分:秒（如 00:12:34），供运行页左下角导入计时实时展示。
+   */
+  function formatElapsed(ms) {
+    var total = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+    var h = Math.floor(total / 3600);
+    var m = Math.floor((total % 3600) / 60);
+    var s = total % 60;
+    return String(h).padStart(2, '0') + ':' +
+      String(m).padStart(2, '0') + ':' +
+      String(s).padStart(2, '0');
+  }
+
+  // 日志级别归一化：主进程发送 info/ok/warn/error，本地调用同样使用这四种；
+  // 未显式给级别的本地提示按 info 处理，保证信息日志与成功/告警/错误四色分明
+  var LOG_LEVELS = { info: true, ok: true, warn: true, error: true };
+
+  function normalizeLogLevel(level) {
+    return LOG_LEVELS[level] ? level : 'info';
+  }
+
+  function formatLogTime(now) {
+    return String(now.getHours()).padStart(2, '0') + ':' +
       String(now.getMinutes()).padStart(2, '0') + ':' +
       String(now.getSeconds()).padStart(2, '0');
+  }
+
+  function buildLogLine(msg, normalized, ts) {
     var line = document.createElement('div');
+    line.className = 'log-entry ' + normalized;
     var time = document.createElement('span');
     time.className = 't';
     time.textContent = ts;
     var body = document.createElement('span');
-    body.className = level || '';
-    body.textContent = msg;
+    body.className = 'm';
+    // worker 编号前缀单独用等宽字体渲染：比例字体下空格比数字窄，补位空格无法让冒号对齐
+    var prefix = /^(worker\s+\d+\s*)([\s\S]*)$/.exec(msg);
+    if (prefix) {
+      var wk = document.createElement('span');
+      wk.className = 'wk';
+      wk.textContent = prefix[1];
+      body.appendChild(wk);
+      body.appendChild(document.createTextNode(prefix[2]));
+    } else {
+      body.textContent = msg;
+    }
     line.appendChild(time);
     line.appendChild(body);
-    logEl.appendChild(line);
-    logEl.scrollTop = logEl.scrollHeight;
+    return line;
+  }
+
+  // 日志面板按帧批量渲染：详细日志开启时单条 INSERT SQL 可达数 MB，逐条 append 并强制
+  // 滚动会反复触发整页布局。每条只保留显示所需前缀（主进程已裁剪，这里防御其他超长文本），
+  // 队列每帧限量渲染，已渲染行按字符与行数预算从最旧行淘汰，保证渲染进程内存与布局有界。
+  var LOG_ENTRY_MAX_CHARS = 4096;
+  var LOG_FRAME_MAX_CHARS = 2 * 1024 * 1024;
+  var LOG_FRAME_MAX_ROWS = 200;
+  var LOG_PANEL_MAX_CHARS = 16 * 1024 * 1024;
+  var LOG_PANEL_MAX_ROWS = 3000;
+  var LOG_QUEUE_MAX_CHARS = 16 * 1024 * 1024;
+  var logQueue = [];
+  var logQueueChars = 0;
+  var logFrameHandle = 0;
+  var logEntries = [];
+  var logEntryChars = 0;
+  var logTrimNoticeAdded = false;
+  var logTrimNoticePending = false;
+  // 日志是否跟随最新：用户向上滚动查看历史时暂停自动触底，滚回底部后自动恢复
+  var logFollowTail = true;
+
+  function clearLogPanel() {
+    if (logFrameHandle) {
+      cancelAnimationFrame(logFrameHandle);
+      logFrameHandle = 0;
+    }
+    logQueue = [];
+    logQueueChars = 0;
+    logEntries = [];
+    logEntryChars = 0;
+    logTrimNoticeAdded = false;
+    logTrimNoticePending = false;
+    logFollowTail = true;
+    logEl.textContent = '';
+  }
+
+  function appendLogTrimNotice() {
+    var notice = buildLogLine(t('log.trimmed'), 'warn', formatLogTime(new Date()));
+    logEl.appendChild(notice);
+    logEntries.push({ el: notice, chars: 0 });
+    logTrimNoticeAdded = true;
+    logTrimNoticePending = false;
+  }
+
+  function flushLogQueue() {
+    logFrameHandle = 0;
+    if (!logQueue.length) { return; }
+    var frag = document.createDocumentFragment();
+    var frameChars = 0;
+    var frameRows = 0;
+    while (logQueue.length && (frameRows === 0 || (frameChars < LOG_FRAME_MAX_CHARS && frameRows < LOG_FRAME_MAX_ROWS))) {
+      var item = logQueue.shift();
+      logQueueChars -= item.chars;
+      frameChars += item.chars;
+      frameRows += 1;
+      var line = buildLogLine(item.msg, item.level, item.ts);
+      frag.appendChild(line);
+      logEntries.push({ el: line, chars: item.chars });
+      logEntryChars += item.chars;
+    }
+    logEl.appendChild(frag);
+    while ((logEntryChars > LOG_PANEL_MAX_CHARS || logEntries.length > LOG_PANEL_MAX_ROWS) && logEntries.length > 1) {
+      var oldest = logEntries.shift();
+      logEntryChars -= oldest.chars;
+      if (oldest.el.parentNode === logEl) { logEl.removeChild(oldest.el); }
+      if (!logTrimNoticeAdded) { logTrimNoticePending = true; }
+    }
+    if (logTrimNoticePending) { appendLogTrimNotice(); }
+    // 跟随最新时在追加后滚动到底；布局或滚动锚定可能把位置拉回，因此再确认一次
+    if (logFollowTail) {
+      logEl.scrollTop = logEl.scrollHeight;
+      if (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight > 1) {
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+    }
+    if (logQueue.length) {
+      logFrameHandle = requestAnimationFrame(flushLogQueue);
+    }
+  }
+
+  // 用户滚动时更新跟随状态：只有滚回底部附近才恢复自动触底，向上查看历史时不被新日志打断
+  logEl.addEventListener('scroll', function () {
+    logFollowTail = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24;
+  }, { passive: true });
+
+  // 窗口尺寸变化会改变日志面板高度，处于跟随状态时保持贴底
+  window.addEventListener('resize', function () {
+    if (logFollowTail) { logEl.scrollTop = logEl.scrollHeight; }
+  });
+
+  function log(msg, level) {
+    var text = msg == null ? '' : String(msg);
+    // 单行显示：换行符替换为空格（white-space: pre 会保留换行，避免日志行被拆成多行）
+    text = text.replace(/\r?\n/g, ' ');
+    // 超长文本只保留显示所需前缀，避免单行省略行在 DOM 中仍按整段文本测量宽度
+    if (text.length > LOG_ENTRY_MAX_CHARS) {
+      text = text.slice(0, LOG_ENTRY_MAX_CHARS) + '…';
+    }
+    var chars = text.length + 24;
+    logQueue.push({
+      msg: text,
+      level: normalizeLogLevel(level),
+      ts: formatLogTime(new Date()),
+      chars: chars
+    });
+    logQueueChars += chars;
+    // 队列积压超过预算时丢弃最早的待渲染日志，保证渲染进程内存有界
+    while (logQueueChars > LOG_QUEUE_MAX_CHARS && logQueue.length > 1) {
+      var dropped = logQueue.shift();
+      logQueueChars -= dropped.chars;
+      if (!logTrimNoticeAdded) { logTrimNoticePending = true; }
+    }
+    if (!logFrameHandle) {
+      logFrameHandle = requestAnimationFrame(flushLogQueue);
+    }
+  }
+
+  // 完成度六档配色阈值（30% / 50% / 80% / 90% / 100%）：
+  // 低于 30% 红、30% 起橙、50% 起黄、80% 起黄绿、90% 起绿、100% 完成翠绿（完成度越低越红、越高越绿），
+  // 返回的阶段键供总进度条与 worker 细条的六档渐变、大数字的阶段色使用
+  function progressStageClass(pct) {
+    if (pct >= 100) { return 'p5'; }
+    if (pct >= 90) { return 'p4'; }
+    if (pct >= 80) { return 'p3'; }
+    if (pct >= 50) { return 'p2'; }
+    if (pct >= 30) { return 'p1'; }
+    return 'p0';
   }
 
   function setProgress(ratio) {
     var pct = Math.min(100, Math.max(0, ratio * 100));
+    bigFill.className = progressStageClass(pct);
     bigFill.style.width = pct + '%';
+    pctEl.className = 'pct ' + progressStageClass(pct);
     pctEl.textContent = pct.toFixed(1) + '%';
+  }
+
+  // 运行状态胶囊的文案与色调：进行中沿用默认主色，完成/停止/失败切换 ok/warn/danger
+  function setRunState(text, tone) {
+    statState.className = 'state-pill' + (tone ? ' ' + tone : '');
+    statState.textContent = text;
   }
 
   function renderWorkers() {
@@ -230,36 +444,48 @@
       workersEl.appendChild(empty);
       return;
     }
-    for (var i = 0; i < workerState.length; i++) {
-      var w = workerState[i];
-      var pct = w && w.total ? Math.min(100, Math.round(w.done / w.total * 100)) : 0;
-      var row = document.createElement('div');
-      row.className = 'worker';
+    // 两列排布：左列前半、右列后半，8 并发一次看全 4 行；12–32 并发由 .workers 的 max-height 触发整块纵向滚动
+    var half = Math.ceil(workerState.length / 2);
+    var columns = workerState.length > 1
+      ? [workerState.slice(0, half), workerState.slice(half)]
+      : [workerState];
+    for (var c = 0; c < columns.length; c++) {
+      var col = document.createElement('div');
+      col.className = 'wcol';
+      for (var j = 0; j < columns[c].length; j++) {
+        var index = c === 0 ? j : half + j;
+        var w = columns[c][j];
+        var pct = w && w.total ? Math.min(100, Math.round(w.done / w.total * 100)) : 0;
+        // 已完成的 worker 强调百分比，未开始的用 pending 弱化占位
+        var row = document.createElement('div');
+        row.className = 'worker' + (!w ? ' pending' : (w.total && w.done >= w.total ? ' done' : ''));
 
-      var name = document.createElement('div');
-      name.className = 'wn';
-      name.textContent = 'worker ' + (i + 1);
+        var name = document.createElement('div');
+        name.className = 'wn';
+        name.textContent = 'worker ' + (index + 1);
 
-      var track = document.createElement('div');
-      track.className = 'wt';
-      var fill = document.createElement('div');
-      fill.className = 'wf' + (pct >= 100 ? ' done' : '');
-      fill.style.width = pct + '%';
-      track.appendChild(fill);
+        var track = document.createElement('div');
+        track.className = 'wt';
+        var fill = document.createElement('div');
+        fill.className = 'wf ' + progressStageClass(pct);
+        fill.style.width = pct + '%';
+        track.appendChild(fill);
 
-      var text = document.createElement('div');
-      text.className = 'ws';
-      text.textContent = w ? pct + '%' : t('workers.pending');
+        var text = document.createElement('div');
+        text.className = 'ws';
+        text.textContent = w ? pct + '%' : t('workers.pending');
 
-      var duration = document.createElement('div');
-      duration.className = 'wd';
-      duration.textContent = workerTimes[i] ? fmtDuration(workerTimes[i].ms) : '';
+        var duration = document.createElement('div');
+        duration.className = 'wd';
+        duration.textContent = workerTimes[index] ? fmtDuration(workerTimes[index].ms) : '';
 
-      row.appendChild(name);
-      row.appendChild(track);
-      row.appendChild(text);
-      row.appendChild(duration);
-      workersEl.appendChild(row);
+        row.appendChild(name);
+        row.appendChild(track);
+        row.appendChild(text);
+        row.appendChild(duration);
+        col.appendChild(row);
+      }
+      workersEl.appendChild(col);
     }
   }
 
@@ -462,7 +688,9 @@
       database: connection.database,
       workerCount: workerSel.value,
       commitMB: commitSel.value,
+      splitMB: splitSel.value,
       aggressive: aggrEl.checked,
+      detailLog: detailLogChk.checked,
       authEnabled: authEnable.checked,
       grantEnabled: grantEnable.checked,
       grantPreset: grantPresetSel.value,
@@ -515,7 +743,10 @@
       else { s.workerCount = ''; }
       if (s.commitMB && accepts(commitSel, s.commitMB)) { commitSel.value = s.commitMB; }
       else { s.commitMB = ''; }
+      if (s.splitMB && accepts(splitSel, s.splitMB)) { splitSel.value = s.splitMB; }
+      else { s.splitMB = ''; }
       aggrEl.checked = !!s.aggressive;
+      detailLogChk.checked = !!s.detailLog;
       renderAggr();
       authEnable.checked = !!s.authEnabled;
       grantEnable.checked = !!s.grantEnabled;
@@ -562,9 +793,9 @@
   }
 
   /**
-   * 读取宿主机资源推荐值：在下拉框标注推荐项，未保存过选项时直接选中推荐值。
+   * 读取宿主机资源推荐值：在三个下拉框标注推荐项，未保存过选项时直接选中推荐值。
    *
-   * <p>数据来源：主进程读取的 CPU 核数与内存；结果去向：worker/提交阈值下拉与依据说明。</p>
+   * <p>数据来源：主进程读取的 CPU 核数与内存；结果去向：worker/提交阈值/分片大小下拉与依据说明。</p>
    */
   async function loadRecommend(applyDefaults) {
     if (!api || !api.getRecommend) { return; }
@@ -575,11 +806,17 @@
     }
     if (!recommend) { return; }
 
-    [workerSel, commitSel].forEach(function (sel, selIndex) {
-      var target = selIndex === 0 ? recommend.workers : recommend.commitMB;
+    [
+      { sel: workerSel, target: recommend.workers },
+      { sel: commitSel, target: recommend.commitMB },
+      { sel: splitSel, target: recommend.splitMB }
+    ].forEach(function (item) {
+      var sel = item.sel;
       for (var i = 0; i < sel.options.length; i++) {
-        var value = Number(sel.options[i].value);
-        sel.options[i].textContent = sel.options[i].value + (value === target ? t('opt.recommendSuffix') : '');
+        var raw = sel.options[i].value;
+        // 「自动」选项保留本地化文案，其余档位直接显示数值
+        var label = raw === '0' ? t('opt.splitAuto') : raw;
+        sel.options[i].textContent = label + (Number(raw) === item.target ? t('opt.recommendSuffix') : '');
       }
     });
 
@@ -587,6 +824,7 @@
     optNote.textContent = t('opt.recommendNote', {
       w: recommend.workers,
       c: recommend.commitMB,
+      s: recommend.splitMB,
       cpu: recommend.cpus,
       mem: recommend.totalGB,
       free: recommend.freeGB
@@ -595,6 +833,7 @@
     if (applyDefaults) {
       workerSel.value = String(recommend.workers);
       commitSel.value = String(recommend.commitMB);
+      splitSel.value = String(recommend.splitMB);
       updateSummary();
     }
   }
@@ -901,7 +1140,7 @@
       .replace(/"/g, '&quot;');
   }
 
-  var SQL_KEYWORDS = /^(CREATE|USER|IF|NOT|EXISTS|IDENTIFIED|BY|GRANT|ON|TO|SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|INDEX|VIEW|TRIGGER|REFERENCES|EXECUTE|LOCK|TABLES|ROUTINE|EVENT|TEMPORARY|PRIVILEGES|ALL)$/i;
+  var SQL_KEYWORDS = /^(CREATE|USER|IF|NOT|EXISTS|IDENTIFIED|BY|GRANT|REVOKE|FROM|ON|TO|SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|INDEX|VIEW|TRIGGER|REFERENCES|EXECUTE|LOCK|TABLES|ROUTINE|EVENT|TEMPORARY|PRIVILEGES|ALL|OPTION)$/i;
 
   /**
    * 把一段 SQL 渲染成带颜色的 HTML。
@@ -1050,10 +1289,12 @@
   }
 
   function updateSteps() {
+    // 运行视图对应第三步：前两步标记为已完成、第三步置为当前，避免 step='run' 时三步全部失去状态
+    var active = step === 'run' ? 2 : step;
     for (var i = 0; i < stepButtons.length; i++) {
       var index = Number(stepButtons[i].getAttribute('data-step'));
-      stepButtons[i].classList.toggle('on', step === index);
-      stepButtons[i].classList.toggle('done', typeof step === 'number' && index < step);
+      stepButtons[i].classList.toggle('on', index === active);
+      stepButtons[i].classList.toggle('done', typeof active === 'number' && index < active);
       stepButtons[i].disabled = importing;
     }
   }
@@ -1074,7 +1315,9 @@
         nextBtn.textContent = t('nav.restart');
         nextBtn.disabled = false;
       }
-      footNote.textContent = importing ? '' : t('foot.done');
+      footNote.textContent = importing
+        ? t('foot.elapsed', { t: formatElapsed(Date.now() - importStartedAt) })
+        : t('foot.done');
       return;
     }
 
@@ -1141,7 +1384,14 @@
       for (var j = 0; j < panes.length; j++) {
         panes[j].classList.toggle('on', Number(panes[j].getAttribute('data-pane')) === step);
       }
-      if (step === 2) { updateSummary(); }
+      if (step === 2) {
+        updateSummary();
+        // 第三步可见后再刷新编辑器：恢复的脚本在隐藏状态下量不到行高，需要此时展开
+        if (scriptEditor && scriptEnable.checked) {
+          scriptEditor.refresh();
+          scheduleScriptEditorHeight();
+        }
+      }
     }
 
     updateSteps();
@@ -1158,10 +1408,12 @@
       [t('summary.options'), t('summary.optionsValue', {
         w: workerSel.value,
         c: commitSel.value,
+        split: splitSel.value === '0' ? t('opt.splitAuto') : splitSel.value + ' MB',
         verify: verifyChk.checked ? t('state.on') : t('state.off'),
         aggr: aggrEl.checked ? t('state.on') : t('state.off'),
         reset: resetEnable.checked ? t('state.on') : t('state.off'),
-        script: scriptEnable.checked ? t('state.on') : t('state.off')
+        script: scriptEnable.checked ? t('state.on') : t('state.off'),
+        detail: detailLogChk.checked ? t('state.on') : t('state.off')
       })]
     ];
     summaryEl.innerHTML = cells.map(function (cell) {
@@ -1297,7 +1549,8 @@
 
       var note = document.createElement('td');
       note.className = item.available ? 'note' : 'note na';
-      note.textContent = item.available ? t(item.noteKey) : t('aggr.naNote');
+      // 不可改项优先展示该参数专属原因（如双写缓冲禁止在线关闭），未提供专属 key 时用通用说明
+      note.textContent = item.available ? t(item.noteKey) : t(item.skipNoteKey || 'aggr.naNote');
 
       tr.appendChild(name);
       tr.appendChild(current);
@@ -1317,7 +1570,8 @@
     resetBox.hidden = !resetEnable.checked;
     if (!resetEnable.checked) { return; }
     renderResetSchemas();
-    if (!resetPreviewHasSql) { resetSql.textContent = t('reset.previewEmpty'); }
+    // 防抖等待自动预览期间保留「读取授权中」提示，切语言不打断
+    if (!resetPreviewHasSql && !resetPreviewTimer) { resetSql.textContent = t('reset.previewEmpty'); }
   }
 
   /**
@@ -1325,6 +1579,29 @@
    */
   function selectedResetDbs() {
     return resetSchemaList.filter(function (name) { return resetSelected[name]; });
+  }
+
+  /**
+   * 取消尚未触发的自动预览并让在途请求结果失效。
+   */
+  function cancelResetPreview() {
+    if (resetPreviewTimer) {
+      clearTimeout(resetPreviewTimer);
+      resetPreviewTimer = null;
+    }
+    resetPreviewSeq += 1;
+  }
+
+  /**
+   * 防抖触发自动预览：连续勾选多个库时只发最后一次请求，
+   * 实际请求由 {@link previewResetSql} 按序号丢弃过期响应。
+   */
+  function scheduleResetPreview() {
+    if (resetPreviewTimer) { clearTimeout(resetPreviewTimer); }
+    resetPreviewTimer = setTimeout(function () {
+      resetPreviewTimer = null;
+      previewResetSql();
+    }, 250);
   }
 
   /**
@@ -1370,6 +1647,8 @@
    */
   async function loadResetSchemas() {
     if (!api || !api.listSchemas) { return; }
+    // 重新读取清单时先取消在途的自动预览，避免旧响应覆盖读取结果
+    cancelResetPreview();
     var connection = collectConnection();
     if (!connection.user) {
       resetSql.textContent = t('auth.needConnection');
@@ -1392,10 +1671,16 @@
       });
       resetSelected = next;
       resetPreviewHasSql = false;
-      resetSql.textContent = t('reset.previewEmpty');
       resetConfirm.checked = false;
       renderResetSchemas();
       updateFooter();
+      // 保留的勾选仍需展示对应语句，自动重新生成预览
+      if (selectedResetDbs().length) {
+        resetSql.textContent = t('reset.previewing');
+        scheduleResetPreview();
+      } else {
+        resetSql.textContent = t('reset.previewEmpty');
+      }
     } catch (err) {
       resetSql.textContent = t('reset.previewFailed', { msg: err.message });
     } finally {
@@ -1411,26 +1696,40 @@
     scriptBox.hidden = !scriptEnable.checked;
     if (!scriptEnable.checked) { return; }
     // 容器由隐藏变可见后 CodeMirror 需要重新测量，否则只渲染一行高度
-    if (scriptEditor) { scriptEditor.refresh(); }
+    if (scriptEditor) {
+      scriptEditor.refresh();
+      scheduleScriptEditorHeight();
+    }
   }
 
   /**
    * 预览「删除与收回授权」将执行的语句。
    *
    * <p>数据来源：主进程只读查询目标实例的库级与表级授权；结果去向：预览区展示语句。
-   * 实际执行时主进程会重新枚举，这里展示的文本不参与执行。</p>
+   * 实际执行时主进程会重新枚举，这里展示的文本不参与执行。
+   * 勾选变化后由 {@link scheduleResetPreview} 自动触发；连续勾选时用请求序号丢弃过期响应。</p>
    */
   async function previewResetSql() {
     if (!api || !api.previewReset) { return; }
+    if (resetPreviewTimer) {
+      clearTimeout(resetPreviewTimer);
+      resetPreviewTimer = null;
+    }
+    var seq = ++resetPreviewSeq;
     var connection = collectConnection();
     if (!connection.user) {
+      resetPreviewHasSql = false;
       resetSql.textContent = t('auth.needConnection');
+      resetPreviewBtn.disabled = false;
+      resetPreviewBtn.textContent = t('reset.preview');
       return;
     }
     var databases = selectedResetDbs();
     if (!databases.length) {
       resetPreviewHasSql = false;
       resetSql.textContent = t('reset.needSelection');
+      resetPreviewBtn.disabled = false;
+      resetPreviewBtn.textContent = t('reset.preview');
       return;
     }
 
@@ -1442,6 +1741,8 @@
         databases: databases,
         revoke: resetRevoke.checked
       });
+      // 期间勾选又变化时旧响应已过期，丢弃避免覆盖当前选择的预览
+      if (seq !== resetPreviewSeq) { return; }
       if (!result || !result.ok) {
         resetPreviewHasSql = false;
         resetSql.textContent = t('reset.previewFailed', { msg: result ? result.message : '' });
@@ -1462,14 +1763,17 @@
         log(t('reset.skippedNote', { names: result.skipped.join('，') }), 'warn');
       }
       (result.warnings || []).forEach(function (item) {
-        log(t(item.key, item.params), 'warn');
+        log(t(item.key, item.params), item.level || 'warn');
       });
     } catch (err) {
+      if (seq !== resetPreviewSeq) { return; }
       resetPreviewHasSql = false;
       resetSql.textContent = t('reset.previewFailed', { msg: err.message });
     } finally {
-      resetPreviewBtn.disabled = false;
-      resetPreviewBtn.textContent = t('reset.preview');
+      if (seq === resetPreviewSeq) {
+        resetPreviewBtn.disabled = false;
+        resetPreviewBtn.textContent = t('reset.preview');
+      }
     }
   }
 
@@ -1477,7 +1781,7 @@
     lastVerify = verify;
     verifyBox.hidden = false;
     verifyList.textContent = '';
-    statVerify.className = '';
+    statVerify.className = 'v';
     // 每次渲染先回到中性基类，避免上一轮成功的 .ok 颜色残留到失败文案上
     verifySummary.className = 'verify-h';
 
@@ -1489,14 +1793,14 @@
 
     if (!verify.mismatches.length) {
       statVerify.textContent = t('verify.ok', { n: verify.total, rows: verify.actualTotal.toLocaleString() });
-      statVerify.className = 'good';
+      statVerify.className = 'v good';
       verifySummary.className = 'verify-h ok';
       verifySummary.textContent = t('verify.okDetail', { n: verify.total, rows: verify.actualTotal });
       return;
     }
 
     statVerify.textContent = t('verify.bad', { n: verify.mismatches.length });
-    statVerify.className = 'bad';
+    statVerify.className = 'v bad';
     verifySummary.textContent = t('verify.badDetail', { n: verify.mismatches.length });
 
     verify.mismatches.slice(0, 50).forEach(function (item) {
@@ -1531,6 +1835,7 @@
       probed = null;
       probeBox.hidden = true;
       // 连接信息或库名变了：已读取的库清单与旧预览都对应别的实例/目标，一并清掉
+      cancelResetPreview();
       resetSchemaList = [];
       resetSelected = {};
       resetPreviewHasSql = false;
@@ -1542,7 +1847,7 @@
     });
     el.addEventListener('change', scheduleSave);
   });
-  [workerSel, commitSel].forEach(function (el) {
+  [workerSel, commitSel, splitSel].forEach(function (el) {
     // 选项变化后同步摘要，避免停留在进入第三步时的旧值
     el.addEventListener('change', function () {
       scheduleSave();
@@ -1579,11 +1884,19 @@
   aggrAuth.addEventListener('change', updateFooter);
 
   resetEnable.addEventListener('change', function () {
-    if (!resetEnable.checked) { resetConfirm.checked = false; }
+    if (!resetEnable.checked) {
+      resetConfirm.checked = false;
+      cancelResetPreview();
+    }
     renderReset();
     scheduleSave();
     updateFooter();
     if (step === 2) { updateSummary(); }
+    // 重新打开开关时，若之前读取的库仍有勾选，自动生成对应预览
+    if (resetEnable.checked && selectedResetDbs().length) {
+      resetSql.textContent = t('reset.previewing');
+      scheduleResetPreview();
+    }
   });
   resetRevoke.addEventListener('change', function () {
     // 收回范围变了，旧预览与实际语句不再对应，确认也需重新做
@@ -1592,6 +1905,11 @@
     resetConfirm.checked = false;
     scheduleSave();
     updateFooter();
+    // 已勾选数据库时按新的收回范围自动重新预览
+    if (resetEnable.checked && selectedResetDbs().length) {
+      resetSql.textContent = t('reset.previewing');
+      scheduleResetPreview();
+    }
   });
   resetLoadBtn.addEventListener('click', loadResetSchemas);
   resetSchemasEl.addEventListener('change', function (event) {
@@ -1605,6 +1923,15 @@
     resetConfirm.checked = false;
     updateResetCount();
     updateFooter();
+    // 勾选变化后自动预览；仍有勾选时显示读取中提示，空选择回到提示文案
+    if (selectedResetDbs().length) {
+      resetSql.textContent = t('reset.previewing');
+      scheduleResetPreview();
+    } else {
+      cancelResetPreview();
+      resetPreviewBtn.disabled = false;
+      resetPreviewBtn.textContent = t('reset.preview');
+    }
   });
   resetPreviewBtn.addEventListener('click', previewResetSql);
   resetConfirm.addEventListener('change', updateFooter);
@@ -1623,6 +1950,7 @@
   if (scriptEditor) {
     scriptEditor.on('change', function () {
       showScriptError(null);
+      scheduleScriptEditorHeight();
       scheduleSave();
       updateFooter();
       if (step === 2) { updateSummary(); }
@@ -1637,6 +1965,15 @@
   }
   scriptRemember.addEventListener('change', scheduleSave);
   scriptConfirm.addEventListener('change', updateFooter);
+  // 窗口宽度变化会改变长 SQL 的折行行数：等 CodeMirror 自身完成 resize 刷新后再同步高度
+  window.addEventListener('resize', function () {
+    if (!scriptEditor || !scriptEnable.checked) { return; }
+    clearTimeout(scriptHeightTimer);
+    scriptHeightTimer = setTimeout(function () {
+      scriptEditor.refresh();
+      syncScriptEditorHeight();
+    }, 160);
+  });
 
   authEnable.addEventListener('change', function () {
     if (!authEnable.checked) { authConfirm.checked = false; }
@@ -1711,6 +2048,11 @@
   verifyChk.addEventListener('change', function () {
     if (step === 2) { updateSummary(); }
   });
+  // 详细日志是持久化选项：切换后保存配置并同步摘要
+  detailLogChk.addEventListener('change', function () {
+    scheduleSave();
+    if (step === 2) { updateSummary(); }
+  });
 
   for (var s = 0; s < stepButtons.length; s++) {
     stepButtons[s].addEventListener('click', function () {
@@ -1783,9 +2125,8 @@
   });
 
   api.onImportLog(function (data) {
-    log(data.message, data.level === 'warn' ? 'warn' :
-      data.level === 'error' ? 'error' :
-        data.level === 'ok' ? 'ok' : '');
+    // 主进程日志级别映射：info、ok、warn、error 各自对应独立颜色类，未知级别归入 info
+    log(data && data.message, data && data.level);
   });
 
   pickBtn.addEventListener('click', async function () {
@@ -1810,7 +2151,7 @@
     tableBody.textContent = '';
     tableSearch.value = '';
     statSize.textContent = fmtSize(file.size);
-    statState.textContent = t('scan.scanning');
+    setRunState(t('scan.scanning'));
     scanStateEl.hidden = false;
     scanStateEl.textContent = t('scan.scanning');
     setProgress(0);
@@ -1947,15 +2288,22 @@
     api.saveSettings(collectSettings());
 
     importing = true;
+    // 运行页左下角实时显示已用时：每秒刷新一次，导入结束或失败时由 finally 停止
+    importStartedAt = Date.now();
+    if (importTimer) { clearInterval(importTimer); }
+    importTimer = setInterval(function () {
+      if (!importing) { return; }
+      footNote.textContent = t('foot.elapsed', { t: formatElapsed(Date.now() - importStartedAt) });
+    }, 1000);
     workerState = [];
     workerTimes = [];
     renderWorkers();
     setProgress(0);
-    statState.textContent = t('run.preparing');
+    setRunState(t('run.preparing'));
     statVerify.textContent = '—';
-    statVerify.className = '';
+    statVerify.className = 'v';
     verifyBox.hidden = true;
-    logEl.textContent = '';
+    clearLogPanel();
     showStep('run');
     log(t('log.start', { file: selectedFile.name, db: connection.database }));
 
@@ -1968,10 +2316,12 @@
         grant: grantPayload(),
         options: {
           commitMB: Number(commitSel.value) || 100,
+          splitMB: Number(splitSel.value) || 0,
           workerCount: Number(workerSel.value) || 1,
           aggressive: aggressive,
           aggrAuthorized: aggressive && aggrAuth.checked,
           verify: verifyChk.checked,
+          detailLog: detailLogChk.checked,
           // 确认状态随本次请求一起提交：主进程据此判断是否允许执行写操作
           resetDb: resetEnable.checked,
           resetRevoke: resetRevoke.checked,
@@ -1985,7 +2335,7 @@
       if (result.ok) {
         setProgress(1);
         var durationText = result.durationMs ? ' · ' + t('run.total', { t: fmtDuration(result.durationMs) }) : '';
-        statState.textContent = (result.stopped ? t('run.stopped') : t('run.done')) + durationText;
+        setRunState((result.stopped ? t('run.stopped') : t('run.done')) + durationText, result.stopped ? 'warn' : 'ok');
         log(t('log.done', { workers: result.workerCount, inserts: result.inserts }) + durationText +
           (result.stopped ? t('log.stoppedSuffix') : ''), 'ok');
         for (var i = 0; i < workerState.length; i++) {
@@ -1994,16 +2344,17 @@
         renderWorkers();
         renderVerify(result.verify);
       } else {
-        statState.textContent = t('run.failed');
+        setRunState(t('run.failed'), 'danger');
         workerState = [];
         renderWorkers();
         log(t('log.failed', { msg: result.message }), 'error');
       }
     } catch (err) {
-      statState.textContent = t('run.failed');
+      setRunState(t('run.failed'), 'danger');
       log(t('log.failed', { msg: err.message }), 'error');
     } finally {
       importing = false;
+      if (importTimer) { clearInterval(importTimer); importTimer = null; }
       updateSteps();
       updateFooter();
     }

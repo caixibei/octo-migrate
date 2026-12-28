@@ -20,7 +20,7 @@ const scanCacheStore = require('./importer/scan-cache');
 const { verifyTablesParallel } = require('./importer/verify');
 const { buildGrantSql, PRESETS } = require('./importer/grant');
 const { checkEnvironment } = require('./importer/env-check');
-const { checkScript } = require('./importer/script-check');
+const { checkScript, splitStatements } = require('./importer/script-check');
 const i18n = require('./i18n');
 const updater = require('./updater');
 // 关于弹窗展示的简介直接取自 package.json，避免文案在两处维护
@@ -311,6 +311,41 @@ function describeError(err) {
 }
 
 /**
+ * 把脚本日志中的账号密码替换为掩码。
+ *
+ * <p>数据来源：CREATE USER ... IDENTIFIED BY 等实际执行的语句；处理：替换
+ * IDENTIFIED BY 后的单/双引号字面量；结果去向：运行日志展示文本。</p>
+ *
+ * <p>只处理日志展示，不改变真实执行的语句，避免明文密码出现在日志面板中。</p>
+ */
+function maskScriptSql(sql) {
+  return String(sql || '').trim().replace(
+    /IDENTIFIED\s+BY\s+(?:'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")/gi,
+    "IDENTIFIED BY '******'"
+  );
+}
+
+/**
+ * 把耗时毫秒数格式化为日志用时长文本（分/秒），与界面 worker 耗时的显示口径一致。
+ */
+function formatDurationText(ms) {
+  const total = Math.max(0, Math.round(Number(ms || 0) / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m > 0 ? t('run.durMinSec', { m, s }) : t('run.durSec', { s });
+}
+
+/**
+ * 把字节数格式化为日志用大小文本（MB/GB），与界面大小展示口径一致。
+ */
+function formatBytesText(bytes) {
+  const n = Number(bytes) || 0;
+  const gb = n / (1024 * 1024 * 1024);
+  if (gb >= 1) { return gb.toFixed(2) + ' GB'; }
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+/**
  * 启动导入：结构串行 + 数据分片并行。
  *
  * <p>数据来源：渲染层传入的文件路径、连接配置与参数；处理：先用一条连接执行
@@ -327,6 +362,29 @@ ipcMain.handle('import:start', async (event, payload) => {
   const importStartedAt = Date.now();
   const state = { stopRequested: false };
   pendingImport = state;
+
+  // 各阶段耗时：用于定位导入总时长花在哪一阶段，导入结束（成功或失败）时汇总输出
+  const phaseTimings = [];
+  let phaseAt = importStartedAt;
+
+  function lapPhase(key) {
+    const now = Date.now();
+    phaseTimings.push({ key, ms: now - phaseAt });
+    phaseAt = now;
+  }
+
+  function logPhaseSummary() {
+    if (!phaseTimings.length) { return; }
+    const total = phaseTimings.reduce((sum, item) => sum + item.ms, 0);
+    const items = phaseTimings.map((item) => t('main.phaseItem', {
+      name: t(item.key),
+      dur: formatDurationText(item.ms)
+    })).join(' · ');
+    send('import:log', {
+      level: 'info',
+      message: t('main.phaseSummary', { items, total: formatDurationText(total) })
+    });
+  }
 
   const connections = [];
   let lastProgress = 0;
@@ -346,6 +404,126 @@ ipcMain.handle('import:start', async (event, payload) => {
     }
     lastProgress = now;
     send('import:progress', data);
+  }
+
+  /**
+   * 输出一条脚本语句执行成功日志；密码先经 {@link maskScriptSql} 脱敏。
+   *
+   * @param {string} sql 实际执行的语句
+   * @param {string} [detail] 结果摘要（如影响行数/返回行数），无则不附
+   */
+  function logScriptStatementOk(sql, detail) {
+    const text = maskScriptSql(sql);
+    send('import:log', {
+      level: 'ok',
+      message: detail
+        ? t('main.scriptStmtOkDetail', { sql: text, detail })
+        : t('main.scriptStmtOk', { sql: text })
+    });
+  }
+
+  /**
+   * 输出脚本语句失败日志（error 级），保留失败 SQL 与原始错误信息。
+   */
+  function logScriptStatementFailed(sql, err) {
+    send('import:log', {
+      level: 'error',
+      message: t('main.scriptStmtFailed', { sql: maskScriptSql(sql), msg: describeError(err) })
+    });
+  }
+
+  /**
+   * 把 mysql2 单条语句结果转成日志摘要：结果集报返回行数，其他报影响行数。
+   */
+  function scriptResultDetail(result) {
+    if (Array.isArray(result)) {
+      return t('main.scriptReturned', { rows: result.length });
+    }
+    if (result && typeof result.affectedRows === 'number') {
+      return t('main.scriptAffected', { rows: result.affectedRows });
+    }
+    return '';
+  }
+
+  /**
+   * 日志里的 worker 编号按两位宽度右对齐补空格（1 → " 1"，10 → "10"），
+   * 让不同位数编号后的冒号与正文起始列对齐。
+   */
+  function workerLogNo(workerNo) {
+    return String(workerNo).padStart(2, ' ');
+  }
+
+  /**
+   * 输出 worker 工作量汇总日志：导入收尾（成功或失败）时补发一次，
+   * 避免行数较多时 worker 开始/完成日志被后续校验与脚本日志顶出可视区。
+   */
+  function logWorkerSummaries(timings) {
+    timings.forEach((item) => {
+      if (!item) { return; }
+      send('import:log', {
+        level: item.stopped ? 'warn' : 'ok',
+        message: t('main.workerSummary', {
+          n: workerLogNo(item.index + 1),
+          tables: item.tableCount,
+          shards: item.shards,
+          bytes: formatBytesText(item.bytes),
+          inserts: Number(item.inserts || 0).toLocaleString(),
+          dur: formatDurationText(item.ms)
+        })
+      });
+    });
+  }
+
+  // 界面日志按单行省略显示，单条 SQL 只需保留足以填满一行的前缀；完整 1MB 级 SQL
+  // 全量经 IPC 传输并放进 DOM，会让渲染进程每帧花上百毫秒做文本布局，界面明显卡顿
+  const WORKER_SQL_DISPLAY_MAX_CHARS = 2048;
+
+  /**
+   * 裁剪用于界面日志显示的 SQL：保留开头显示所需前缀，超出时以省略号结尾。
+   *
+   * <p>完整 SQL 仍由 worker 实际执行；这里只影响日志面板展示的文本长度，
+   * 避免数 GB 的 INSERT 文本经 IPC 传输并常驻 DOM。</p>
+   */
+  function clipSqlForLog(raw) {
+    const text = String(raw || '').trimStart();
+    if (text.length <= WORKER_SQL_DISPLAY_MAX_CHARS) { return text.trimEnd(); }
+    return text.slice(0, WORKER_SQL_DISPLAY_MAX_CHARS) + '…';
+  }
+
+  /**
+   * 详细日志：输出一条 worker 执行的 INSERT 语句结果。
+   *
+   * <p>数据来源：runner 的 onStatement 钩子（成功带 mysql2 结果集，失败带原始错误）；
+   * 处理：不设条数上限，单条 SQL 裁剪为显示所需前缀（见 {@link clipSqlForLog}），
+   * 成功记 ok 并附影响行数，失败记 error；结果去向：运行日志面板，导入继续进行。</p>
+   *
+   * @param {number} workerNo worker 编号（从 1 开始）
+   * @param {{sql:string, ok:boolean, result?:Object, error?:Error}} step 语句执行结果
+   */
+  function logWorkerInsert(workerNo, step) {
+    const sql = clipSqlForLog(step.sql);
+    const n = workerLogNo(workerNo);
+    if (!step.ok) {
+      send('import:log', {
+        level: 'error',
+        message: t('main.insertFailed', {
+          n,
+          sql,
+          msg: describeError(step.error)
+        })
+      });
+      return;
+    }
+
+    const rows = step.result && typeof step.result.affectedRows === 'number'
+      ? Number(step.result.affectedRows).toLocaleString()
+      : '';
+    send('import:log', {
+      level: 'ok',
+      message: rows
+        ? t('main.insertOkRows', { n, rows, sql })
+        : t('main.insertOk', { n, sql })
+    });
   }
 
   async function closeAll(commit) {
@@ -392,9 +570,18 @@ ipcMain.handle('import:start', async (event, payload) => {
   try {
     // 扫描结果可能来自内存或磁盘缓存；命中时通过导入日志告知，避免用户以为是重复扫描
     const scan = await getScan(payload.filePath, (data) => send('import:log', data));
+    lapPhase('main.phaseScan');
     const options = payload.options || {};
-    const workerCount = Math.max(1, Math.min(16, Number(options.workerCount) || 1));
+    const workerCount = Math.max(1, Math.min(32, Number(options.workerCount) || 1));
     const commitBytes = (Number(options.commitMB) || 100) * 1024 * 1024;
+    // 分片大小：0 表示自动（按数据量与 worker 数计算）；选定档位时按该 MB 值切块
+    const splitMB = Math.max(0, Math.floor(Number(options.splitMB) || 0));
+    // 详细日志由用户显式勾选：开启后才逐条输出 worker 的 INSERT 语句；
+    // 进入导入流程先回执一条开启提示，便于确认开关生效（此前日志区已清空）
+    const detailLog = options.detailLog === true;
+    if (detailLog) {
+      send('import:log', { level: 'info', message: t('main.detailLogOn') });
+    }
 
     // 自定义脚本先校验授权与内容：未确认或含客户端命令时不做任何后续写操作，直接取消
     const postScriptText = String(options.postScript || '').trim();
@@ -408,38 +595,59 @@ ipcMain.handle('import:start', async (event, payload) => {
       }
     }
 
-    // 导入前删除所选数据库：语句在服务端重新枚举生成，渲染层的预览文本不参与执行；
-    // 未获得确认时直接取消，避免把「勾选」当成授权
+    // 导入前删除所选数据库：语句在主进程重新枚举生成，渲染层的预览文本不参与执行；
+    // 未获得确认时直接取消，避免把「勾选」当成授权。
+    // 日志通过 onLog 在每条语句发生当下实时转发（保留「先收授权、后删库」的真实先后顺序）；
+    // resetDatabase 内部已把经 onLog 发出的告警/错误同步收进 reset.warnings，此处不再二次遍历打印。
     if (options.resetDb) {
       if (!options.resetAuthorized) {
         return { ok: false, message: t('main.resetNoAuth') };
       }
       const reset = await resetDatabase(payload.connection, {
         databases: Array.isArray(options.resetDbs) ? options.resetDbs : [],
-        revoke: options.resetRevoke !== false
+        revoke: options.resetRevoke !== false,
+        onLog: (entry) => {
+          send('import:log', {
+            level: entry.level || 'info',
+            message: t(entry.key, entry.params)
+          });
+        }
       });
-      if (reset.skipped.length) {
+      // 汇总按「是否存在收回失败」分级：全部成功才用 ok 级（绿色）报完成；
+      // 有失败时发 warn 级部分完成汇总，明确指出失败项数与上方红色错误明细，绝不假报「已收回全部」。
+      // 收回失败的条目必定来自已存在的库，其 DROP 在失败后仍会执行，所以汇总库名直接取实际删除成功的清单
+      if (reset.revokeFailed > 0) {
         send('import:log', {
-          level: 'info',
-          message: t('main.resetSkipped', { names: reset.skipped.join('，') })
-        });
-      }
-      if (reset.dropped) {
-        const names = reset.databases.filter((name) => reset.skipped.indexOf(name) < 0);
-        send('import:log', {
-          level: 'info',
-          message: t('main.resetDone', {
+          level: 'warn',
+          message: t('main.resetPartial', {
             n: reset.dropped,
-            names: names.slice(0, 5).join('，') + (names.length > 5 ? ' …' : ''),
-            grants: reset.grantees.length,
-            tables: reset.tableGrants.length
+            names: reset.droppedNames.slice(0, 5).join('，') + (reset.droppedNames.length > 5 ? ' …' : ''),
+            failed: reset.revokeFailed
+          })
+        });
+      } else if (reset.dropped) {
+        // 完成情况分别措辞，避免出现「0 个账号的授权全部收回」这类空汇总：
+        // 未勾选收回 / 授权清单读取不全（不能断言「无需收回」）/ 所选库上确实没有账号授权 / 实际收回了授权
+        const hasGrantWork = reset.revokedDb + reset.revokedTable > 0;
+        const grantReadFailed = reset.warnings.some((item) =>
+          item.key === 'main.resetGrantQueryFailed' || item.key === 'main.resetTableGrantQueryFailed');
+        const summaryKey = options.resetRevoke === false ? 'main.resetDropOnlyDone'
+          : (grantReadFailed ? 'main.resetGrantUnknownDone'
+            : (hasGrantWork ? 'main.resetDone' : 'main.resetNoGrantDone'));
+        send('import:log', {
+          // 授权清单读取不全时汇总降为告警级：库已删除但授权是否残留未知，不能与正常完成同为绿色
+          level: grantReadFailed && options.resetRevoke !== false ? 'warn' : 'ok',
+          message: t(summaryKey, {
+            n: reset.dropped,
+            names: reset.droppedNames.slice(0, 5).join('，') + (reset.droppedNames.length > 5 ? ' …' : ''),
+            okDb: reset.revokedDb,
+            okTable: reset.revokedTable,
+            accounts: reset.grantees.length
           })
         });
       }
-      reset.warnings.forEach((item) => {
-        send('import:log', { level: 'warn', message: t(item.key, item.params) });
-      });
     }
+    if (options.resetDb) { lapPhase('main.phaseReset'); }
 
     const entry = await createImportConnection(payload.connection);
     connections.push(entry.conn);
@@ -463,6 +671,8 @@ ipcMain.handle('import:start', async (event, payload) => {
         throw missing;
       }
 
+      // 授权脚本逐条输出实际执行的语句与结果；CREATE USER 的密码经 logScriptStatementOk 脱敏
+      send('import:log', { level: 'info', message: t('main.authScriptStart', { n: accounts.length }) });
       const labels = [];
       try {
         for (const account of accounts) {
@@ -470,7 +680,13 @@ ipcMain.handle('import:start', async (event, payload) => {
             database: payload.connection.database
           }));
           for (const statement of grant.statements) {
-            await entry.conn.query(statement);
+            try {
+              await entry.conn.query(statement);
+            } catch (err) {
+              logScriptStatementFailed(statement, err);
+              throw err;
+            }
+            logScriptStatementOk(statement);
           }
           labels.push(account.user + '@' + grant.hosts.join('/'));
         }
@@ -482,7 +698,7 @@ ipcMain.handle('import:start', async (event, payload) => {
         throw wrapped;
       }
       send('import:log', {
-        level: 'info',
+        level: 'ok',
         message: t('auth.applied', { list: labels.join(', ') })
       });
     }
@@ -496,6 +712,8 @@ ipcMain.handle('import:start', async (event, payload) => {
         throw missing;
       }
 
+      // 授权脚本逐条输出实际执行的 GRANT 语句与结果
+      send('import:log', { level: 'info', message: t('main.grantScriptStart', { n: grantUsers.length }) });
       const granted = [];
       try {
         for (const item of grantUsers) {
@@ -508,7 +726,13 @@ ipcMain.handle('import:start', async (event, payload) => {
             includeCreate: false
           });
           for (const statement of result.statements) {
-            await entry.conn.query(statement);
+            try {
+              await entry.conn.query(statement);
+            } catch (err) {
+              logScriptStatementFailed(statement, err);
+              throw err;
+            }
+            logScriptStatementOk(statement);
           }
           granted.push(item.user + '@' + item.host);
         }
@@ -519,7 +743,7 @@ ipcMain.handle('import:start', async (event, payload) => {
         throw wrapped;
       }
       send('import:log', {
-        level: 'info',
+        level: 'ok',
         message: t('grant.applied', { list: granted.join(', ') })
       });
     }
@@ -529,10 +753,14 @@ ipcMain.handle('import:start', async (event, payload) => {
         await closeAll(false);
         return { ok: false, message: t('main.aggrNoAuth') };
       }
-      const selection = (entry.probe.aggressive || []).filter((item) => item.available);
-      const result = await applyAggressive(entry.conn, selection);
+      // 传入完整候选集合，由 applyAggressive 统一区分可用项执行与不可用项跳过说明；
+      // 不可在线修改的参数（如双写缓冲）在日志中给出明确原因而非报错
+      const result = await applyAggressive(entry.conn, entry.probe.aggressive || []);
       savedGlobals = result.applied;
-      result.warnings.forEach((item) => send('import:log', { level: 'warn', message: t(item.key, item.params) }));
+      result.warnings.forEach((item) => send('import:log', {
+        level: item.level || 'warn',
+        message: t(item.key, item.params)
+      }));
       if (savedGlobals.length) {
         send('import:log', {
           level: 'info',
@@ -540,6 +768,7 @@ ipcMain.handle('import:start', async (event, payload) => {
         });
       }
     }
+    lapPhase('main.phasePrepare');
 
     // 只处理用户勾选的表：结构语句与数据区间都按选中集合过滤，未选中的表完全不碰
     const selectedNames = Array.isArray(payload.tables) && payload.tables.length
@@ -575,11 +804,13 @@ ipcMain.handle('import:start', async (event, payload) => {
       onProgress: (p) => emitProgress({ phase: 'DDL', done: p.done, total: p.total, statements: p.statements })
     });
 
-    send('import:log', { level: 'info', message: t('main.ddlDone', { n: ddlResult.statements }) });
+    send('import:log', { level: 'ok', message: t('main.ddlDone', { n: ddlResult.statements }) });
+    lapPhase('main.phaseDdl');
 
     if (ddlResult.stopped) {
       await restoreIfNeeded();
       await closeAll(true);
+      logPhaseSummary();
       return {
         ok: true,
         workerCount: 0,
@@ -593,7 +824,11 @@ ipcMain.handle('import:start', async (event, payload) => {
     // 表内切块：把大表的连续 INSERT 区间拆成多个分片，让同一张表也能被多个 worker 并发导入。
     // 单表至少有两片平均份额才值得切，避免小表被切碎后增加开关文件与提交次数。
     const dataBytes = dataTables.reduce((sum, table) => sum + table.bytes, 0);
-    const targetShardBytes = Math.max(64 * 1024 * 1024, Math.floor(dataBytes / workerCount));
+    // 手动选择分片大小时以其为准（不低于 64MB 下限）；自动时按单 worker 份额计算
+    const targetShardBytes = Math.max(
+      64 * 1024 * 1024,
+      splitMB > 0 ? splitMB * 1024 * 1024 : Math.floor(dataBytes / workerCount)
+    );
     const targetShardMB = Math.round(targetShardBytes / (1024 * 1024));
     const splitCandidates = dataTables.filter(
       (table) => table.ranges.length > 1 && table.bytes >= targetShardBytes * 2
@@ -660,44 +895,96 @@ ipcMain.handle('import:start', async (event, payload) => {
       connection.warnings.forEach((item) => send('import:log', { level: 'warn', message: t(item.key, item.params) }));
       workers.push({ conn: connection.conn, plan: worker });
     }
+    lapPhase('main.phasePlan');
 
     const progress = new Array(workers.length).fill(0);
     const workerTimings = [];
-    const results = await Promise.all(workers.map(async (worker, index) => {
-      const startedAt = Date.now();
-      const result = await runWorkerSlice(
-        payload.filePath,
-        worker.conn,
-        worker.plan,
-        commitBytes,
-        {
-          shouldStop: () => state.stopRequested,
-          onBytes: (processed) => {
-            progress[index] = processed;
-            const done = progress.reduce((sum, value) => sum + value, 0);
-            emitProgress({
-              phase: 'DATA',
-              workerIndex: index,
-              workerProcessed: processed,
-              workerTotal: worker.plan.bytes,
-              done,
-              total: totalBytes
-            });
-          }
+    let results;
+    try {
+      results = await Promise.all(workers.map(async (worker, index) => {
+        const startedAt = Date.now();
+        // 表名摘要取前 5 个，过长用「等 N 张表」收束，日志里能看出该 worker 负责哪些分片
+        const names = [];
+        worker.plan.tables.forEach((item) => {
+          if (names.indexOf(item.name) < 0) { names.push(item.name); }
+        });
+        const shown = names.slice(0, 5).join(', ');
+        const tablesLabel = names.length > 5
+          ? t('main.workerTablesMore', { names: shown, total: names.length })
+          : shown;
+        send('import:log', {
+          level: 'info',
+          message: t('main.workerStart', {
+            n: workerLogNo(index + 1),
+            tables: tablesLabel,
+            shards: worker.plan.tables.length,
+            bytes: formatBytesText(worker.plan.bytes)
+          })
+        });
+        let result;
+        try {
+          result = await runWorkerSlice(
+            payload.filePath,
+            worker.conn,
+            worker.plan,
+            commitBytes,
+            {
+              shouldStop: () => state.stopRequested,
+              onBytes: (processed) => {
+                progress[index] = processed;
+                const done = progress.reduce((sum, value) => sum + value, 0);
+                emitProgress({
+                  phase: 'DATA',
+                  workerIndex: index,
+                  workerProcessed: processed,
+                  workerTotal: worker.plan.bytes,
+                  done,
+                  total: totalBytes
+                });
+              },
+              // 未勾选详细日志时不传钩子，runner 不给每条语句包 then，保持原有导入开销
+              onStatement: detailLog ? (step) => logWorkerInsert(index + 1, step) : undefined
+            }
+          );
+        } catch (err) {
+          // 单个 worker 失败时补一条带编号的错误日志，直接定位是哪一路分片/连接出错
+          send('import:log', {
+            level: 'error',
+            message: t('main.workerFailed', { n: workerLogNo(index + 1), msg: describeError(err) })
+          });
+          throw err;
         }
-      );
-      // 每个 worker 的起止时间用于界面展示单列耗时；并发完成顺序不固定，按 index 回填
-      workerTimings[index] = {
-        index,
-        ms: Date.now() - startedAt,
-        tables: worker.plan.tables.length,
-        bytes: worker.plan.bytes,
-        inserts: result.inserts,
-        stopped: result.stopped
-      };
-      return result;
-    }));
+        const ms = Date.now() - startedAt;
+        // 每个 worker 的起止时间用于界面展示单列耗时；并发完成顺序不固定，按 index 回填
+        workerTimings[index] = {
+          index,
+          ms,
+          shards: worker.plan.tables.length,
+          tableCount: names.length,
+          bytes: worker.plan.bytes,
+          inserts: result.inserts,
+          stopped: result.stopped
+        };
+        send('import:log', {
+          level: result.stopped ? 'warn' : 'ok',
+          message: t(result.stopped ? 'main.workerStopped' : 'main.workerDone', {
+            n: workerLogNo(index + 1),
+            inserts: Number(result.inserts || 0).toLocaleString(),
+            dur: formatDurationText(ms),
+            shards: worker.plan.tables.length,
+            bytes: formatBytesText(worker.plan.bytes)
+          })
+        });
+        return result;
+      }));
+    } catch (err) {
+      // 任一 worker 失败时先补发一次汇总，保证失败场景下也能在日志末尾看到各 worker 的工作量
+      logWorkerSummaries(workerTimings);
+      throw err;
+    }
+    logWorkerSummaries(workerTimings);
     send('import:workers', workerTimings);
+    lapPhase('main.phaseData');
 
     const inserts = results.reduce((sum, r) => sum + r.inserts, 0);
     const stopped = results.some((r) => r.stopped);
@@ -778,6 +1065,7 @@ ipcMain.handle('import:start', async (event, payload) => {
         });
       }
     }
+    lapPhase('main.phaseVerify');
 
     // 导入后自定义脚本：被停止的导入不执行——数据只有一半，脚本会作用在半截数据上；
     // 与导入结果分开回报，脚本失败只记错误日志，不推翻已完成的导入
@@ -787,8 +1075,20 @@ ipcMain.handle('import:start', async (event, payload) => {
         send('import:log', { level: 'warn', message: t('main.postScriptStopped') });
       } else {
         try {
+          // 自定义脚本拆成逐条语句执行并实时输出每条语句及结果，便于核对执行到哪一步
+          const postStatements = splitStatements(postScriptText);
+          send('import:log', { level: 'info', message: t('main.postScriptStart', { n: postStatements.length }) });
           const scriptResult = await runPostScript(
-            payload.connection, payload.connection.database, postScriptText
+            payload.connection, payload.connection.database, postScriptText,
+            {
+              onStatement: (step) => {
+                if (!step.ok) {
+                  logScriptStatementFailed(step.sql, step.error);
+                  return;
+                }
+                logScriptStatementOk(step.sql, scriptResultDetail(step.result));
+              }
+            }
           );
           postScript = { ok: true, statements: scriptResult.statements };
           send('import:log', {
@@ -802,9 +1102,12 @@ ipcMain.handle('import:start', async (event, payload) => {
         }
       }
     }
+    lapPhase('main.phaseScript');
 
     await restoreIfNeeded();
     await closeAll(true);
+    lapPhase('main.phaseCleanup');
+    logPhaseSummary();
 
     return {
       ok: true,
@@ -820,6 +1123,7 @@ ipcMain.handle('import:start', async (event, payload) => {
   } catch (err) {
     await restoreIfNeeded();
     await closeAll(false);
+    logPhaseSummary();
     return { ok: false, message: describeError(err) };
   } finally {
     pendingImport = null;
@@ -897,7 +1201,9 @@ function saveSettings(settings) {
     database: settings.database || '',
     workerCount: settings.workerCount || '',
     commitMB: settings.commitMB || '',
+    splitMB: settings.splitMB || '',
     aggressive: !!settings.aggressive,
+    detailLog: !!settings.detailLog,
     authEnabled: !!settings.authEnabled,
     authAccounts: Array.isArray(settings.authAccounts) ? settings.authAccounts : [],
     // 删除数据库与自定义脚本：确认勾选不落盘（每次都要重新确认），
@@ -1224,11 +1530,12 @@ ipcMain.handle('settings:load', () => loadSettings());
 ipcMain.handle('settings:save', (event, settings) => saveSettings(settings || {}));
 
 /**
- * 按宿主机资源给出并发与提交阈值的推荐值。
+ * 按宿主机资源给出并发、提交阈值与分片大小的推荐值。
  *
  * <p>数据来源：操作系统报告的核数与内存；口径：并发取「核数」与「内存允许的档位」
- * 两者较小值并夹在 4–16 之间，每档内存放宽一档并发；提交阈值按总内存分 50/100/200 MB
- * 三档。结果去向：第三步下拉框标注推荐项并显示依据。</p>
+ * 两者较小值并夹在 4–32 之间，每档内存放宽一档并发；提交阈值按总内存分 50/100/200 MB
+ * 三档；分片大小按同一内存档位分 64/128/256/512 MB，保证分片大于提交阈值（每片至少一次提交）。
+ * 结果去向：第三步三个下拉框标注推荐项并显示依据。</p>
  */
 ipcMain.handle('sys:recommend', () => {
   const os = require('os');
@@ -1237,22 +1544,24 @@ ipcMain.handle('sys:recommend', () => {
   const totalGB = Math.round(os.totalmem() / GB);
   const freeGB = Math.round(os.freemem() / GB);
 
-  // 内存档位：8G 及以下最多 4 个 worker，16G 档最多 8 个，更大内存放开到 16
-  const memCap = totalGB <= 8 ? 4 : totalGB <= 16 ? 8 : 16;
-  let workers = Math.max(4, Math.min(16, cpus, memCap));
+  // 内存档位：8G 及以下最多 4 个 worker，16G 档最多 8 个，32G 档最多 16 个，更大内存放开到 32
+  const memCap = totalGB <= 8 ? 4 : totalGB <= 16 ? 8 : totalGB <= 32 ? 16 : 32;
+  let workers = Math.max(4, Math.min(32, cpus, memCap));
   // 空闲内存不足时下调，避免多个 worker 同时持有大块缓冲区造成换页
   if (freeGB <= 2) { workers = Math.min(workers, 4); }
   if (freeGB <= 1) { workers = Math.min(workers, 2); }
 
   // 吸附到下拉框已有档位，保证推荐项能被直接选中
-  const WORKER_OPTIONS = [2, 4, 6, 8, 12, 16];
+  const WORKER_OPTIONS = [1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32];
   workers = WORKER_OPTIONS.reduce((best, value) => (
     Math.abs(value - workers) < Math.abs(best - workers) ? value : best
   ), WORKER_OPTIONS[0]);
 
   const commitMB = totalGB <= 8 ? 50 : totalGB <= 16 ? 100 : 200;
+  // 分片大小与提交阈值同按内存档位分档，保证分片大于提交阈值（每片至少一次提交）
+  const splitMB = totalGB <= 8 ? 64 : totalGB <= 16 ? 128 : totalGB <= 32 ? 256 : 512;
 
-  return { cpus, totalGB, freeGB, workers, commitMB };
+  return { cpus, totalGB, freeGB, workers, commitMB, splitMB };
 });
 
 /**

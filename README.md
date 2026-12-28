@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.2.0--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.0--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -77,13 +77,17 @@
 |---|---|
 | ⚡ **流式扫描** | 按行扫描 dump 并记录语句在文件中的字节偏移，不把整份文件载入内存 |
 | 🧩 **均衡分片** | 按表数据字节量以 LPT（最长处理时间优先）近似分配到多个 worker，避免单张大表拖尾 |
-| 🚀 **并行导入** | 各 worker 按偏移区间独立读取并执行，以块级背压控制内存上限 |
+| 🚀 **并行导入** | 各 worker 按偏移区间独立读取并执行，以块级背压控制内存上限；并发最高 32，提交阈值 10–500 MB，大表可按目标分片大小（64–1024 MB 或自动）切块后同表并发写入 |
+| 🧮 **宿主机推荐值** | 并发 worker、提交阈值、分片大小三个下拉框按本机核数与内存自动标注「（推荐）」项并显示依据 |
+| ⏱️ **导入计时与阶段耗时** | 运行页左下角实时显示已用时（时:分:秒）；导入结束时日志末尾汇总各阶段耗时（扫描 / 删库 / 连接与授权 / 结构 / 分片 / 灌数 / 校验 / 自定义脚本 / 收尾 / 总计） |
+| 📜 **详细日志** | 可开启逐条输出 worker 执行的 INSERT 语句，成功绿色、失败红色，单行省略显示（超出容器宽度才出现省略号），不设条数上限；默认关闭，避免拖慢导入 |
 | ✅ **导入校验** | 导入后逐表 `COUNT(*)`，与扫描阶段按 INSERT 元组累计的预期行数比对，输出差异清单 |
 | 🔧 **连接探测与调优** | 导入前探测服务器，按需应用导入参数，结束后恢复原有全局设置 |
 | 🧭 **实例差异提示** | 对比 dump 头部源版本与目标实例的 `sql_mode`（`ONLY_FULL_GROUP_BY` / `STRICT_TRANS_TABLES`）、大小写规则、时区与排序规则，把「导入成功但应用跑不通」的配置差异提前写进日志 |
-| 🧹 **导入前清理** | 从目标实例读取库清单，勾选要删除的旧库；删除前先收回库级与表级授权，再 `DROP DATABASE`（需二次确认） |
-| 🧽 **导入后收尾** | 内置 SQL 高亮编辑器执行自定义语句（例如抹掉真实邮箱），可记住脚本；拦截 `mysql` 命令行、`DELIMITER` 与 `USE`，避免脚本作用到错误的库 |
+| 🧹 **导入前清理** | 从目标实例读取库清单，勾选要删除的旧库即自动预览将执行的 `REVOKE` / `DROP DATABASE` 语句；删除前先收回库级与表级授权，再 `DROP DATABASE`（需二次确认） |
+| 🧽 **导入后收尾** | 内置 SQL 高亮编辑器执行自定义语句（例如抹掉真实邮箱），可记住脚本；拦截 `mysql` 命令行、`DELIMITER` 与 `USE`，避免脚本作用到错误的库；建号、授权与自定义脚本逐条输出执行日志（密码脱敏） |
 | 🔐 **权限预设** | 内置开发/测试、生产运维、生产业务三套权限脚本，按环境最小化授权 |
+| 🪟 **运行视图** | 大进度数字按完成度六档配色（红 → 橙 → 黄 → 黄绿 → 绿 → 翠绿），worker 状态两列细条展示单路进度，日志四色分级（info / ok / warn / error），默认跟随最新日志、上滚查看历史时暂停、滚回底部自动恢复 |
 | 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`） |
 
 ---
@@ -163,7 +167,7 @@ npm run dist
 | `electron/locales/`、`renderer/i18n.js` | 中英文文案 |
 | `renderer/` | 界面（HTML/CSS/JS 与字体） |
 | `renderer/vendor/codemirror/` | 内置 SQL 编辑器（CodeMirror 5，MIT） |
-| `docs/` | GitHub Pages 落地页与社交预览图 |
+| `docs/` | GitHub Pages 落地页、社交预览图与版本发布说明（`docs/releases/`） |
 | `build/` | 打包资源（应用图标） |
 | `scripts/` | 辅助脚本 |
 
@@ -194,6 +198,7 @@ npm run dist
 - 📌 「导入前删除数据库」**不可恢复**：会先收回所选库的库级与表级授权，再执行 `DROP DATABASE`；请确认库名与连接指向的是允许重建的环境。
 - 📌 自定义脚本以自动提交逐条执行，**中途失败不会回滚已执行的语句**；脚本中不支持 `mysql` 命令行、`DELIMITER` 与 `USE`，需要作用到其它库时请单独手工执行。
 - 📌 dump 只包含表结构与数据，**不含实例配置**：源库与目标库的 `sql_mode`、`lower_case_table_names`、时区不同时，导入成功不代表应用能正常运行，工具会在导入日志中提示这些差异。
+- 📌 **详细日志**开启后会逐条输出每条 INSERT 的执行结果，7 GB 级 dump 的日志文本量很大，会额外占用界面与传输开销；平时建议关闭，排查问题时再开启。
 
 ---
 

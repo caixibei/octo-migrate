@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-palette="soft" data-pct="ink" data-worker="single" data-win="fit">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<title>运行视图 · 方案 A 原型（OctoMigrate For MySQL）</title>
+<!--
+  ui-design 技能 · 第二阶段独立 HTML 原型（方案 A：聚焦进度 · 冷静工作台）
+  ------------------------------------------------------------------
+  · 仅用于视觉评审：不复用也不修改 renderer/ 下的项目源码，不参与构建。
+  · 目标前端为原生 HTML/CSS/JS 的 Electron 渲染层；未使用 Element UI / Vue（与目标工程不一致）。
+  · 设计令牌取自 renderer/style.css:23-38（:root）与 renderer/fonts 的 HarmonyOS Sans SC 400/600/700。
+  · 数据模拟取自运行中截图（49.3% 灌数中）；日志文案取自 electron/locales/zh.json 的 main.* 键。
+  · 顶部深色控制条仅用于原型预览，不属于应用界面：总进度滑块、六档色板/大数字/worker 条三处对比、窗口尺寸预设。
+  · 无外部依赖；字体与图标按相对路径引用仓库内现有文件（../../renderer/fonts、../../build/icon.png）。
+  · 窗口标题栏为静态模拟（系统绘制，不在本次改版范围）。
+-->
+<style>
+@font-face {
+  font-family: "HarmonyOS Sans SC";
+  src: url("../../renderer/fonts/HarmonyOS_Sans_SC_Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "HarmonyOS Sans SC";
+  src: url("../../renderer/fonts/HarmonyOS_Sans_SC_Medium.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "HarmonyOS Sans SC";
+  src: url("../../renderer/fonts/HarmonyOS_Sans_SC_Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  /* 设计令牌：取自 renderer/style.css:23-38 */
+  --bg: #eef1f5;
+  --panel: #ffffff;
+  --ink: #1a2028;
+  --muted: #5b6675;
+  --soft: #8a95a3;
+  --line: #dde3ea;
+  --line-soft: #e8edf3;
+  --accent: #1f6feb;
+  --accent-soft: #e8f0fe;
+  --ok: #0f766e;
+  --warn: #b45309;
+  --danger: #b42318;
+  --sans: "HarmonyOS Sans SC", system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+
+  /* 六档进度色（阈值 30% / 50% / 80% / 90% / 100%）：默认降饱和版，保持红→绿方向；
+     a = 渐变起点、b = 渐变终点、t = 同色系文字色（700 档）；data-palette="vivid" 切回现有鲜艳版 */
+  --g0a: #e08f83; --g0b: #c2503e; --t0: #a63a2b;
+  --g1a: #e7ab74; --g1b: #c47b36; --t1: #96501c;
+  --g2a: #e2ca75; --g2b: #b18e26; --t2: #7f6212;
+  --g3a: #b3c97b; --g3b: #7f9a45; --t3: #566f24;
+  --g4a: #7fc39b; --g4b: #3d905f; --t4: #2c7049;
+  --g5a: #50b3a1; --g5b: #0f766e; --t5: #0f766e;
+
+  /* 次要进度条单色：取 --accent（#1f6feb）72% 透明度，比六档色安静一档 */
+  --worker-fill: rgba(31, 111, 235, .72);
+}
+html[data-palette="vivid"] {
+  --g0a: #f87171; --g0b: #dc2626; --t0: #b91c1c;
+  --g1a: #fb923c; --g1b: #ea580c; --t1: #c2410c;
+  --g2a: #facc15; --g2b: #ca8a04; --t2: #a16207;
+  --g3a: #a3e635; --g3b: #65a30d; --t3: #4d7c0f;
+  --g4a: #4ade80; --g4b: #16a34a; --t4: #15803d;
+  --g5a: #34d399; --g5b: #0f766e; --t5: #0f766e;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; color: var(--ink); background: #dfe4ec; overflow: hidden;
+  display: flex; flex-direction: column;
+  font-family: var(--sans); line-height: 1.6; -webkit-font-smoothing: antialiased;
+}
+button, select, input { font-family: var(--sans); }
+button { cursor: pointer; }
+
+/* ============ 原型控制条（仅原型预览用，不属于应用界面） ============ */
+.proto-bar {
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 16px 7px; background: #17212e; color: #dbe4ef;
+  border-bottom: 1px solid #0f1822; font-size: 12px;
+}
+.proto-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.proto-brand { display: flex; flex-direction: column; gap: 1px; margin-right: 4px; }
+.proto-brand b { font-weight: 600; font-size: 13px; color: #fff; }
+.proto-brand span { font-size: 11px; color: #8fa1b6; }
+.proto-ctrl { display: inline-flex; align-items: center; gap: 6px; color: #b6c3d3; font-size: 11.5px; white-space: nowrap; }
+.proto-ctrl select {
+  height: 24px; padding: 0 6px; border: 1px solid #344357; border-radius: 5px;
+  background: #223044; color: #e6edf5; font-size: 11.5px;
+}
+.proto-ctrl input[type="range"] { width: 120px; accent-color: #58a6ff; }
+.proto-ctrl output { min-width: 46px; color: #fff; font-variant-numeric: tabular-nums; }
+.proto-reset {
+  height: 24px; padding: 0 10px; border: 1px solid #344357; border-radius: 5px;
+  background: #223044; color: #dbe4ef; font-size: 11.5px;
+}
+.proto-reset:hover { background: #2b3c53; }
+.proto-legend { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: #92a3b7; }
+.proto-legend-title { color: #8fa1b6; margin-right: 2px; }
+.proto-legend-item {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px;
+  border: 1px solid transparent; border-radius: 4px;
+}
+.proto-legend-item.on { border-color: #5b7088; background: #202d3e; color: #e6edf5; }
+.sw { display: inline-block; width: 30px; height: 6px; border-radius: 3px; }
+.sw.s0 { background: linear-gradient(90deg, var(--g0a), var(--g0b)); }
+.sw.s1 { background: linear-gradient(90deg, var(--g1a), var(--g1b)); }
+.sw.s2 { background: linear-gradient(90deg, var(--g2a), var(--g2b)); }
+.sw.s3 { background: linear-gradient(90deg, var(--g3a), var(--g3b)); }
+.sw.s4 { background: linear-gradient(90deg, var(--g4a), var(--g4b)); }
+.sw.s5 { background: linear-gradient(90deg, var(--g5a), var(--g5b)); }
+
+/* ============ 预览舞台与模拟窗口 ============ */
+.stage {
+  flex: 1 1 auto; min-height: 0; overflow: auto; padding: 14px; display: flex;
+}
+.window {
+  margin: auto; flex: 0 0 auto; display: flex; flex-direction: column; overflow: hidden;
+  width: 100%; max-width: 1040px; height: 100%; max-height: 800px; min-width: 900px;
+  background: var(--bg); border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, .18), 0 2px 6px rgba(15, 23, 42, .08);
+}
+html[data-win="1024"] .window { width: 1024px; height: 768px; max-width: none; max-height: none; }
+html[data-win="1040"] .window { width: 1040px; height: 800px; max-width: none; max-height: none; }
+html[data-win="900"] .window { width: 900px; height: 620px; max-width: none; max-height: none; }
+
+/* 静态模拟的系统标题栏：系统绘制，不在改版范围 */
+.win-titlebar {
+  flex: 0 0 30px; height: 30px; display: flex; align-items: center; gap: 7px;
+  padding-left: 10px; background: #f4f6f9; border-bottom: 1px solid #e3e8ef; user-select: none;
+}
+.win-titlebar img { width: 16px; height: 16px; display: block; }
+.wt-name { flex: 1; font-size: 12px; color: #2b3440; }
+.wt-btns { display: flex; height: 100%; }
+.wt-b { width: 44px; display: grid; place-items: center; }
+.wt-b:hover { background: #e8ecf2; }
+.wc-min { display: block; width: 10px; height: 1px; background: #3c4654; }
+.wc-max { display: block; width: 9px; height: 8px; border: 1px solid #3c4654; border-radius: 1px; }
+.wc-close { position: relative; display: block; width: 10px; height: 10px; }
+.wc-close::before, .wc-close::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 11px; height: 1px; background: #3c4654;
+}
+.wc-close::before { transform: translate(-50%, -50%) rotate(45deg); }
+.wc-close::after { transform: translate(-50%, -50%) rotate(-45deg); }
+
+/* ============ 应用本体（方案 A） ============ */
+.app {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+  background: var(--bg); overflow: hidden;
+}
+
+/* 三步向导：运行中 ①② 为 done，③ 为 on */
+.steps {
+  position: relative; flex: 0 0 54px; display: flex; align-items: center; justify-content: center;
+  border-bottom: 1px solid var(--line); background: #fff;
+}
+.step {
+  display: flex; align-items: center; gap: 8px; padding: 6px 14px; border: none; background: none;
+  font-size: 13px; color: var(--soft); cursor: default;
+}
+.step i {
+  display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  background: #eef1f5; color: var(--muted); font-style: normal; font-size: 12px; font-weight: 600;
+}
+.step.done { color: var(--muted); }
+.step.done i { background: var(--ok); color: #fff; }
+.step.on { color: var(--ink); }
+.step.on i { background: var(--accent); color: #fff; }
+.step-line { width: 56px; height: 1px; background: var(--line); }
+.lang-switch { position: absolute; right: 20px; top: 50%; transform: translateY(-50%); display: flex; gap: 8px; }
+.lang-btn {
+  padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff;
+  color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.lang-btn:hover { border-color: var(--accent); color: var(--accent); }
+.lang-btn.icon-btn { display: inline-flex; align-items: center; padding: 5px 8px; }
+.lang-btn.icon-btn svg { width: 14px; height: 14px; display: block; }
+
+.body { flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden; }
+.pane.run { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 18px; overflow: hidden; }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; }
+.panel-h { flex: 0 0 auto; padding: 9px 14px; border-bottom: 1px solid var(--line-soft); font-size: 13px; font-weight: 600; }
+
+/* 概览卡：大数字回归墨色、状态改浅蓝胶囊、统计去套娃灰框 */
+.overview { flex: 0 0 auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.ov-top { display: flex; align-items: center; gap: 12px; }
+.pct { font-size: 28px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--ink); }
+.pct.p0 { --stage-text: var(--t0); }
+.pct.p1 { --stage-text: var(--t1); }
+.pct.p2 { --stage-text: var(--t2); }
+.pct.p3 { --stage-text: var(--t3); }
+.pct.p4 { --stage-text: var(--t4); }
+.pct.p5 { --stage-text: var(--t5); }
+html[data-pct="stage"] .pct { color: var(--stage-text); }
+.state-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; line-height: 1.4;
+}
+.state-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+.big-bar { height: 10px; background: var(--line-soft); border-radius: 5px; overflow: hidden; margin: 10px 0 12px; }
+.big-bar > div { height: 100%; border-radius: 5px; transition: width .2s ease; }
+.big-bar > div.p0 { background: linear-gradient(90deg, var(--g0a) 0%, var(--g0b) 100%); }
+.big-bar > div.p1 { background: linear-gradient(90deg, var(--g1a) 0%, var(--g1b) 100%); }
+.big-bar > div.p2 { background: linear-gradient(90deg, var(--g2a) 0%, var(--g2b) 100%); }
+.big-bar > div.p3 { background: linear-gradient(90deg, var(--g3a) 0%, var(--g3b) 100%); }
+.big-bar > div.p4 { background: linear-gradient(90deg, var(--g4a) 0%, var(--g4b) 100%); }
+.big-bar > div.p5 { background: linear-gradient(90deg, var(--g5a) 0%, var(--g5b) 100%); }
+
+.ov-stats { display: grid; grid-template-columns: repeat(4, 1fr); }
+.stat { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 0 16px; border-left: 1px solid var(--line-soft); }
+.stat:first-child { border-left: none; padding-left: 0; }
+.stat .k { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.stat .v { font-size: 14px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* worker 卡：默认 8 并发 = 两列 × 4 行，完整显示、无内部滚动 */
+.workers-panel { flex: 0 0 auto; }
+.workers {
+  padding: 10px 14px 12px; display: grid;
+  grid-auto-flow: column; grid-template-rows: repeat(4, auto); grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px; row-gap: 7px;
+}
+.worker {
+  display: grid; grid-template-columns: 64px minmax(0, 1fr) 40px 44px;
+  align-items: center; gap: 10px; min-height: 18px; min-width: 0;
+}
+.wn { font-size: 12px; color: #4a5565; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wt { height: 5px; background: var(--line-soft); border-radius: 3px; overflow: hidden; }
+.wf { width: 0%; height: 100%; border-radius: 3px; background: var(--worker-fill); transition: width .2s linear; }
+html[data-worker="stage"] .wf.p0 { background: linear-gradient(90deg, var(--g0a) 0%, var(--g0b) 100%); }
+html[data-worker="stage"] .wf.p1 { background: linear-gradient(90deg, var(--g1a) 0%, var(--g1b) 100%); }
+html[data-worker="stage"] .wf.p2 { background: linear-gradient(90deg, var(--g2a) 0%, var(--g2b) 100%); }
+html[data-worker="stage"] .wf.p3 { background: linear-gradient(90deg, var(--g3a) 0%, var(--g3b) 100%); }
+html[data-worker="stage"] .wf.p4 { background: linear-gradient(90deg, var(--g4a) 0%, var(--g4b) 100%); }
+html[data-worker="stage"] .wf.p5 { background: linear-gradient(90deg, var(--g5a) 0%, var(--g5b) 100%); }
+.ws { font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wd { font-size: 12px; color: var(--soft); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.worker.done .ws { color: var(--ink); font-weight: 600; }
+.worker.pending .ws { color: var(--soft); }
+
+/* 日志卡：占满剩余高度；保留四级文字色与时间着色，浅底只给 warn/error */
+.logpanel { flex: 1 1 auto; min-height: 0; }
+.log {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 14px; background: #fff;
+  border-radius: 0 0 10px 10px; font-size: 12px; line-height: 1.7; color: var(--muted);
+}
+.log-entry { display: flex; align-items: baseline; padding: 1px 8px; margin: 1px 0; border-radius: 3px; }
+.log-entry .t { flex: 0 0 auto; margin-right: 8px; font-variant-numeric: tabular-nums; color: inherit; }
+.log-entry .m { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.log-entry.info { color: var(--muted); }
+.log-entry.ok { color: var(--ok); }
+.log-entry.warn { color: var(--warn); background: rgba(180, 83, 9, .08); }
+.log-entry.error { color: var(--danger); background: rgba(180, 35, 24, .08); font-weight: 600; }
+
+.footer {
+  flex: 0 0 58px; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 20px; border-top: 1px solid var(--line); background: #fff;
+}
+.foot-note { font-size: 12px; color: var(--soft); }
+.foot-actions { display: flex; gap: 10px; }
+.ghost {
+  min-width: 86px; padding: 9px 14px; border: 1px solid var(--line); border-radius: 7px; background: #fff;
+  color: var(--muted); font-size: 13.5px; font-weight: 400;
+}
+.ghost.danger { color: var(--danger); border-color: #f0c2bd; }
+</style>
+</head>
+<body>
+
+<!-- 原型控制条（预览用，不属于应用界面） -->
+<div class="proto-bar">
+  <div class="proto-row">
+    <div class="proto-brand">
+      <b>方案 A 原型 · 运行视图</b>
+      <span>控制条仅用于原型预览，不属于应用界面</span>
+    </div>
+    <label class="proto-ctrl">总进度
+      <input type="range" id="progressRange" min="0" max="100" step="0.1" value="49.3">
+      <output id="progressVal">49.3%</output>
+    </label>
+    <label class="proto-ctrl">六档色板
+      <select id="paletteSel">
+        <option value="soft" selected>降饱和（推荐）</option>
+        <option value="vivid">现鲜艳版</option>
+      </select>
+    </label>
+    <label class="proto-ctrl">大数字
+      <select id="pctSel">
+        <option value="ink" selected>墨色（推荐）</option>
+        <option value="stage">阶段色</option>
+      </select>
+    </label>
+    <label class="proto-ctrl">worker 条
+      <select id="workerSel">
+        <option value="single" selected>单色（推荐）</option>
+        <option value="stage">六档细条</option>
+      </select>
+    </label>
+    <label class="proto-ctrl">窗口
+      <select id="winSel">
+        <option value="fit" selected>自适应</option>
+        <option value="1024">1024×768</option>
+        <option value="1040">1040×800</option>
+        <option value="900">900×620</option>
+      </select>
+    </label>
+    <button type="button" class="proto-reset" id="resetBtn">重置</button>
+  </div>
+  <div class="proto-legend" aria-hidden="true">
+    <span class="proto-legend-title">阈值色阶</span>
+    <span class="proto-legend-item" data-stage="p0"><i class="sw s0"></i>&lt;30%</span>
+    <span class="proto-legend-item" data-stage="p1"><i class="sw s1"></i>30%</span>
+    <span class="proto-legend-item" data-stage="p2"><i class="sw s2"></i>50%</span>
+    <span class="proto-legend-item" data-stage="p3"><i class="sw s3"></i>80%</span>
+    <span class="proto-legend-item" data-stage="p4"><i class="sw s4"></i>90%</span>
+    <span class="proto-legend-item" data-stage="p5"><i class="sw s5"></i>100%</span>
+  </div>
+</div>
+
+<div class="stage">
+  <div class="window">
+    <!-- 静态模拟的系统标题栏（系统绘制，不改动） -->
+    <div class="win-titlebar" aria-hidden="true">
+      <img src="../../build/icon.png" alt="">
+      <span class="wt-name">OctoMigrate For MySQL</span>
+      <div class="wt-btns">
+        <span class="wt-b"><i class="wc-min"></i></span>
+        <span class="wt-b"><i class="wc-max"></i></span>
+        <span class="wt-b"><i class="wc-close"></i></span>
+      </div>
+    </div>
+
+    <div class="app" id="app">
+      <nav class="steps" aria-label="步骤">
+        <button class="step done" type="button" disabled><i>1</i><span>选择文件</span></button>
+        <span class="step-line"></span>
+        <button class="step done" type="button" disabled><i>2</i><span>连接目标</span></button>
+        <span class="step-line"></span>
+        <button class="step on" type="button" disabled><i>3</i><span>执行</span></button>
+        <div class="lang-switch">
+          <button class="lang-btn icon-btn" type="button" aria-label="GitHub" title="GitHub">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" fill="currentColor"/></svg>
+          </button>
+          <button class="lang-btn" type="button">关于</button>
+          <button class="lang-btn" type="button">EN</button>
+        </div>
+      </nav>
+
+      <div class="body">
+        <section class="pane run">
+          <div class="overview">
+            <div class="ov-top">
+              <span class="pct p1" id="pct">49.3%</span>
+              <span class="state-pill"><i></i>灌数中</span>
+            </div>
+            <div class="big-bar"><div id="bigFill" class="p1" style="width:49.3%"></div></div>
+            <div class="ov-stats">
+              <div class="stat"><span class="k">文件大小</span><span class="v">7.38 GB</span></div>
+              <div class="stat"><span class="k">表数量</span><span class="v">426</span></div>
+              <div class="stat"><span class="k">INSERT 语句</span><span class="v">7,875</span></div>
+              <div class="stat"><span class="k">校验</span><span class="v">—</span></div>
+            </div>
+          </div>
+
+          <div class="panel workers-panel">
+            <div class="panel-h">worker 状态</div>
+            <div class="workers" id="workers">
+              <div class="worker done">
+                <span class="wn">worker 1</span>
+                <div class="wt"><div class="wf p5" style="width:100%"></div></div>
+                <span class="ws">100%</span>
+                <span class="wd">01:12</span>
+              </div>
+              <div class="worker">
+                <span class="wn">worker 2</span>
+                <div class="wt"><div class="wf p0" style="width:18%"></div></div>
+                <span class="ws">18%</span>
+                <span class="wd"></span>
+              </div>
+              <div class="worker">
+                <span class="wn">worker 3</span>
+                <div class="wt"><div class="wf p0" style="width:19%"></div></div>
+                <span class="ws">19%</span>
+                <span class="wd"></span>
+              </div>
+              <div class="worker">
+                <span class="wn">worker 4</span>
+                <div class="wt"><div class="wf p2" style="width:67%"></div></div>
+                <span class="ws">67%</span>
+                <span class="wd"></span>
+              </div>
+              <div class="worker">
+                <span class="wn">worker 5</span>
+                <div class="wt"><div class="wf p2" style="width:54%"></div></div>
+                <span class="ws">54%</span>
+                <span class="wd"></span>
+              </div>
+              <div class="worker pending">
+                <span class="wn">worker 6</span>
+                <div class="wt"><div class="wf"></div></div>
+                <span class="ws">—</span>
+                <span class="wd"></span>
+              </div>
+              <div class="worker pending">
+                <span class="wn">worker 7</span>
+                <div class="wt"><div class="wf"></div></div>
+                <span class="ws">—</span>
+                <span class="wd"></span>
+              </div>
+              <div class="worker pending">
+                <span class="wn">worker 8</span>
+                <div class="wt"><div class="wf"></div></div>
+                <span class="ws">—</span>
+                <span class="wd"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel logpanel">
+            <div class="panel-h">运行日志</div>
+            <div class="log" id="log">
+              <div class="log-entry info"><span class="t">14:04:10</span><span class="m">开始导入：bplims-bp-lims-202612221056.sql → bp-test-20261226_1</span></div>
+              <div class="log-entry info"><span class="t">14:04:10</span><span class="m">复用上次扫描结果（文件未变化）：bplims-bp-lims-202612221056.sql</span></div>
+              <div class="log-entry ok"><span class="t">14:04:13</span><span class="m">已删除数据库：bp-test-20261225_1</span></div>
+              <div class="log-entry ok"><span class="t">14:04:13</span><span class="m">已删除 1 个数据库（bp-test-20261225_1）：2 个账号的库级授权全部收回（成功 2 条库级、0 条表级）</span></div>
+              <div class="log-entry info"><span class="t">14:04:13</span><span class="m">服务端 8.0.46</span></div>
+              <div class="log-entry info"><span class="t">14:04:13</span><span class="m">目标库 bp-test-20261226_1 不存在，已自动创建（utf8mb4）</span></div>
+              <div class="log-entry info"><span class="t">14:04:13</span><span class="m">innodb_strict_mode 已关闭（会话级）</span></div>
+              <div class="log-entry info"><span class="t">14:04:14</span><span class="m">分片完成：8 个 worker，共 7916483719 字节</span></div>
+              <div class="log-entry info"><span class="t">14:04:14</span><span class="m">开始建表：426 段结构语句</span></div>
+              <div class="log-entry info"><span class="t">14:04:15</span><span class="m">建表完成：426 条语句</span></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <footer class="footer">
+        <div class="foot-note"></div>
+        <div class="foot-actions">
+          <button class="ghost danger" id="stopBtn" type="button">停止</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var pctEl = document.getElementById('pct');
+  var fillEl = document.getElementById('bigFill');
+  var range = document.getElementById('progressRange');
+  var rangeOut = document.getElementById('progressVal');
+  var logEl = document.getElementById('log');
+  var legendItems = document.querySelectorAll('.proto-legend-item');
+
+  // 与 renderer/app.js progressStageClass 相同的六档阈值（30 / 50 / 80 / 90 / 100）
+  function stageOf(pct) {
+    if (pct >= 100) { return 'p5'; }
+    if (pct >= 90) { return 'p4'; }
+    if (pct >= 80) { return 'p3'; }
+    if (pct >= 50) { return 'p2'; }
+    if (pct >= 30) { return 'p1'; }
+    return 'p0';
+  }
+
+  // 只更新顶部总进度与大数字阶段键，供预览阈值换色；worker 数据保持截图样本
+  function applyProgress(raw) {
+    var pct = Math.min(100, Math.max(0, Number(raw) || 0));
+    var stage = stageOf(pct);
+    pctEl.textContent = pct.toFixed(1) + '%';
+    pctEl.className = 'pct ' + stage;
+    fillEl.className = stage;
+    fillEl.style.width = pct + '%';
+    rangeOut.textContent = pct.toFixed(1) + '%';
+    for (var i = 0; i < legendItems.length; i++) {
+      legendItems[i].classList.toggle('on', legendItems[i].getAttribute('data-stage') === stage);
+    }
+  }
+
+  range.addEventListener('input', function () { applyProgress(range.value); });
+
+  var paletteSel = document.getElementById('paletteSel');
+  paletteSel.addEventListener('change', function () { root.setAttribute('data-palette', paletteSel.value); });
+  var pctSel = document.getElementById('pctSel');
+  pctSel.addEventListener('change', function () { root.setAttribute('data-pct', pctSel.value); });
+  var workerSel = document.getElementById('workerSel');
+  workerSel.addEventListener('change', function () { root.setAttribute('data-worker', workerSel.value); });
+  var winSel = document.getElementById('winSel');
+  winSel.addEventListener('change', function () { root.setAttribute('data-win', winSel.value); });
+
+  document.getElementById('resetBtn').addEventListener('click', function () {
+    range.value = 49.3;
+    paletteSel.value = 'soft';
+    pctSel.value = 'ink';
+    workerSel.value = 'single';
+    winSel.value = 'fit';
+    root.setAttribute('data-palette', 'soft');
+    root.setAttribute('data-pct', 'ink');
+    root.setAttribute('data-worker', 'single');
+    root.setAttribute('data-win', 'fit');
+    applyProgress(49.3);
+  });
+
+  // 支持查询参数直接打开某个对比状态（便于分享/评审）：
+  // ?win=1024&palette=vivid&pct=stage&worker=stage&progress=63
+  var params = new URLSearchParams(location.search);
+  function pickOption(sel, key) {
+    var v = params.get(key);
+    if (!v) { return; }
+    for (var j = 0; j < sel.options.length; j++) {
+      if (sel.options[j].value === v) { sel.value = v; break; }
+    }
+  }
+  pickOption(paletteSel, 'palette');
+  pickOption(pctSel, 'pct');
+  pickOption(workerSel, 'worker');
+  pickOption(winSel, 'win');
+  root.setAttribute('data-palette', paletteSel.value);
+  root.setAttribute('data-pct', pctSel.value);
+  root.setAttribute('data-worker', workerSel.value);
+  root.setAttribute('data-win', winSel.value);
+  var progressParam = params.get('progress');
+  if (progressParam !== null && progressParam !== '' && !isNaN(Number(progressParam))) {
+    range.value = Math.min(100, Math.max(0, Number(progressParam)));
+  }
+  applyProgress(range.value);
+  logEl.scrollTop = logEl.scrollHeight;
+})();
+</script>
+</body>
+</html>
