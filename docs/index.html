@@ -611,8 +611,8 @@
 </main>
 
 <script>
-  // 可拖拽呼吸光环：圆环在呼吸缩放的同时可被橙色手柄沿切线拉成椭圆并弹性回弹。
-  // 使用 SVG 路径而非 CSS 圆，便于让圆环随拖拽产生局部尖角与细线牵引效果。
+  // 鼠标吸附形变光环：圆环始终跟随鼠标位置产生局部回缩/鼓起，
+  // 鼠标远离后弹性回弹为正圆，同时叠加呼吸缩放（参考 Gemini 主页交互）。
   (function () {
     var stage = document.getElementById('ringStage');
     var aura = document.getElementById('ringAuraEl');
@@ -622,49 +622,47 @@
     var handle = document.getElementById('ringHandle');
     if (!stage || !core) return;
 
-    // 视口像素坐标：viewBox 与实际尺寸一致，保证圆环在任何宽高比下都是正圆
+    // 隐藏上一版拖拽手柄与牵引线，本版不需要显式手柄
+    handle.style.display = 'none';
+    tether.style.display = 'none';
+
     var W = 0, H = 0, cx = 0, cy = 0, baseR = 0;
     function resize() {
       W = Math.max(320, window.innerWidth);
       H = Math.max(400, window.innerHeight);
       stage.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
       cx = W / 2;
-      cy = H * 0.48;
-      baseR = Math.min(W, H) * 0.40;
+      cy = H * 0.46;
+      baseR = Math.min(W, H) * 0.36;
     }
     resize();
     window.addEventListener('resize', resize);
-    var dragging = false;
-    var pullAngle = -0.34;         // 手柄所在方位（弧度，随拖拽改变）
-    var pull = 0;                  // 当前拉出量（0–1）
-    var targetPull = 0;
-    var vel = 0;                   // 弹性回弹速度
-    var hover = false;
-    var startX = 0, startY = 0, startPull = 0;
 
-    function toView(e) {
-      var r = stage.getBoundingClientRect();
-      return {
-        x: (e.clientX - r.left) / r.width * W,
-        y: (e.clientY - r.top) / r.height * H
-      };
-    }
+    // 鼠标位置（视口坐标）与影响强度：靠近圆环时形变最大，远离时回弹
+    var mx = -9999, my = -9999, active = false;
+    var deform = 0, targetDeform = 0, vel = 0;
+    var mouseAngle = 0, smoothAngle = 0;
 
-    function handlePoint(angle, breath, amount) {
-      var r = baseR * breath + amount * baseR * 0.45;
-      return { x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r };
-    }
+    window.addEventListener('pointermove', function (e) {
+      mx = e.clientX; my = e.clientY;
+      var dx = mx - cx, dy = my - cy;
+      var dist = Math.hypot(dx, dy);
+      // 只在鼠标接近圆环附近时形变（0.55R ~ 1.75R 区间最明显）
+      var band = Math.exp(-Math.pow((dist - baseR) / (baseR * 0.65), 2));
+      targetDeform = Math.min(1, band * 1.15);
+      mouseAngle = Math.atan2(dy, dx);
+      active = true;
+    }, { passive: true });
+    window.addEventListener('pointerleave', function () { targetDeform = 0; active = false; });
 
     function ringPath(breath, amount, angle) {
-      // 以 64 段极坐标采样；拉出点在 angle 处形成局部尖角，其余部分保持圆环
-      // 对侧同步收窄，拉出侧鼓起，形成参考图那种斜椭圆轮廓
-      var n = 96, d = '';
+      // 鼠标所在方位让圆环局部凹陷，其余部分保持自然圆度；宽高斯平滑过渡，不出现折角
+      var n = 120, d = '';
       for (var i = 0; i <= n; i++) {
         var a = i / n * Math.PI * 2;
         var diff = Math.atan2(Math.sin(a - angle), Math.cos(a - angle));
-        var local = Math.exp(-(diff * diff) / 0.55);
-        var opposite = Math.max(0, -Math.cos(diff));
-        var r = baseR * breath + amount * baseR * (0.40 * local - 0.24 * opposite);
+        var local = Math.exp(-(diff * diff) / 1.15);
+        var r = baseR * breath * (1 - amount * 0.26 * local);
         var x = cx + Math.cos(a) * r;
         var y = cy + Math.sin(a) * r;
         d += (i === 0 ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1);
@@ -673,62 +671,25 @@
     }
 
     function frame(ts) {
-      var breath = 1 + Math.sin(ts / 890) * 0.022;
-      if (!dragging) {
-        // 弹性回弹：带阻尼的弹簧，松手后回到呼吸圆环
-        var force = -targetPull * 0.12 - vel * 0.16;
-        vel += force;
-        pull += vel;
-        if (Math.abs(pull) < 0.001 && Math.abs(vel) < 0.001) { pull = 0; vel = 0; }
-      }
-      var p = Math.max(0, Math.min(1, pull));
-      var path = ringPath(breath, p, pullAngle);
+      var breath = 1 + Math.sin(ts / 950) * 0.025;
+      // 弹簧追随目标形变，鼠标移开后弹性回弹
+      vel += (targetDeform - deform) * 0.055 - vel * 0.14;
+      deform += vel;
+      if (Math.abs(deform) < 0.001 && Math.abs(vel) < 0.001) { deform = 0; vel = 0; }
+      // 角度平滑插值，避免鼠标快速移动时环面跳变
+      var da = Math.atan2(Math.sin(mouseAngle - smoothAngle), Math.cos(mouseAngle - smoothAngle));
+      smoothAngle += da * 0.14;
+      var path = ringPath(breath, Math.max(0, deform), smoothAngle);
       glow.setAttribute('d', path);
       core.setAttribute('d', path);
       var r = baseR * breath;
-      aura.setAttribute('rx', (r + 70).toFixed(1));
-      aura.setAttribute('ry', (r + 70).toFixed(1));
-      var hp = handlePoint(pullAngle, breath, p);
-      handle.setAttribute('transform', 'translate(' + hp.x.toFixed(1) + ',' + hp.y.toFixed(1) + ')');
-      handle.style.opacity = (hover || dragging || p > 0.02) ? '1' : '0.55';
-      // 牵引细线从手柄向环外延伸，呼应参考图的红色切线
-      var tx = hp.x + Math.cos(pullAngle) * 260;
-      var ty = hp.y + Math.sin(pullAngle) * 260;
-      tether.setAttribute('d', 'M' + hp.x.toFixed(1) + ' ' + hp.y.toFixed(1) + 'L' + tx.toFixed(1) + ' ' + ty.toFixed(1));
-      tether.style.opacity = (hover || dragging || p > 0.02) ? '0.72' : '0';
+      aura.setAttribute('cx', cx);
+      aura.setAttribute('cy', cy);
+      aura.setAttribute('rx', (r + baseR * 0.32).toFixed(1));
+      aura.setAttribute('ry', (r + baseR * 0.32).toFixed(1));
       requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
-
-    handle.addEventListener('pointerdown', function (e) {
-      e.preventDefault();
-      dragging = true;
-      var pt = toView(e);
-      startX = pt.x; startY = pt.y; startPull = pull;
-      // 从手柄当前位置往环心方向拉为收回，往外为拉出
-      var hp = handlePoint(pullAngle, 1, pull);
-      dragDx = hp.x - startX;
-      dragDy = hp.y - startY;
-      try { handle.setPointerCapture(e.pointerId); } catch (err) {}
-    });
-    var dragDx = 0, dragDy = 0;
-    window.addEventListener('pointermove', function (e) {
-      if (!dragging) return;
-      var pt = toView(e);
-      var dx = pt.x + dragDx - startX, dy = pt.y + dragDy - startY;
-      targetPull = Math.max(0, Math.min(1, startPull + (dx * Math.cos(pullAngle) + dy * Math.sin(pullAngle)) / 220));
-      pull = targetPull; vel = 0;
-    });
-    function release(e) {
-      if (!dragging) return;
-      dragging = false;
-      targetPull = 0;
-      try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
-    }
-    window.addEventListener('pointerup', release);
-    window.addEventListener('pointercancel', release);
-    stage.addEventListener('pointerenter', function () { hover = true; });
-    stage.addEventListener('pointerleave', function () { hover = false; });
   })();
 
   // 鼠标跟随光斑与光环视差：仅指针精确设备启用，rAF 合并写 CSS 变量，避免逐次触发重排
