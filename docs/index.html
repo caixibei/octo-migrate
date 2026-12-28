@@ -118,66 +118,21 @@
             box-shadow:0 0 10px rgba(46,230,197,.95); animation:livePulse 2.4s ease-in-out infinite; }
   @keyframes livePulse{ 0%,100%{ opacity:.65; } 50%{ opacity:1; } }
 
-  /* ---------- Hero：Gemini 风格中心光环 + 标题 ---------- */
+  /* ---------- Hero：可拖拽变形的呼吸光环（参考 Gemini 主页） ---------- */
   .hero{
     position:relative; min-height:100vh; display:flex; flex-direction:column;
     align-items:center; justify-content:center; text-align:center;
     padding:118px 20px 72px; overflow:hidden;
   }
-  /* 光环舞台：直径约为视口高度的 70%，居中且不压顶栏 */
-  .halo-stage{
-    position:absolute; left:50%; top:51%;
-    width:min(70vmin, 700px); aspect-ratio:1; pointer-events:none;
-    transform:translate(calc(-50% + var(--px, 0px)), calc(-50% + var(--py, 0px)));
-    transition:transform .5s var(--ease);
+  /* 光环舞台：满屏 SVG，坐标与视口一致，拖拽手柄直接定位在环上 */
+  .ring-stage{
+    position:absolute; inset:0; width:100%; height:100%;
+    pointer-events:none; z-index:0;
   }
-  /* 体积光：中心暗、下缘向外与向内同时漫射，呼吸脉冲 */
-  .halo-glow{
-    position:absolute; inset:-14%; border-radius:50%;
-    background:
-      radial-gradient(ellipse 76% 34% at 50% 78%, rgba(84,203,255,.48), transparent 72%),
-      radial-gradient(circle at 50% 50%, rgba(43,127,255,.16) 44%, transparent 70%);
-    filter:blur(56px); animation:haloPulse 5.6s ease-in-out infinite;
-  }
-  /* 窄而亮的柔光带：只模糊细环外缘，避免宽灰边 */
-  .halo-bloom{
-    position:absolute; inset:0; border-radius:50%;
-    background:linear-gradient(180deg, #ffffff 0%, #f0fbff 45%, #a8e6ff 78%, #e6fbff 100%);
-    -webkit-mask:radial-gradient(farthest-side,
-      transparent calc(100% - 24px), #000 calc(100% - 12px), transparent 100%);
-            mask:radial-gradient(farthest-side,
-      transparent calc(100% - 24px), #000 calc(100% - 12px), transparent 100%);
-    filter:blur(18px);
-    animation:haloPulse 5.6s ease-in-out infinite -1.2s;
-  }
-  /* 核心光环：高亮细白线，边缘羽化，随呼吸明暗起伏 */
-  .halo{
-    position:absolute; inset:0; border-radius:50%;
-    background:linear-gradient(180deg, #ffffff 0%, #ffffff 52%, #c8f2ff 82%, #ffffff 100%);
-    -webkit-mask:radial-gradient(farthest-side,
-      transparent calc(100% - 16px), rgba(0,0,0,.55) calc(100% - 10px),
-      #000 calc(100% - 7px), #000 calc(100% - 3px),
-      rgba(0,0,0,.55) calc(100% - 1px), transparent 100%);
-            mask:radial-gradient(farthest-side,
-      transparent calc(100% - 16px), rgba(0,0,0,.55) calc(100% - 10px),
-      #000 calc(100% - 7px), #000 calc(100% - 3px),
-      rgba(0,0,0,.55) calc(100% - 1px), transparent 100%);
-    filter:drop-shadow(0 0 10px rgba(235,250,255,.95))
-           drop-shadow(0 0 32px rgba(84,203,255,.75));
-    animation:haloPulse 5.6s ease-in-out infinite -.4s;
-  }
-  /* 底部漫射：下缘最亮并向外扩散，形成上暗下亮的空间感 */
-  .halo-bottom{
-    position:absolute; left:4%; right:4%; bottom:-12%; height:38%;
-    border-radius:50%; pointer-events:none;
-    background:radial-gradient(ellipse 62% 68% at 50% 56%,
-      rgba(155,230,255,.55) 0%, rgba(84,203,255,.24) 48%, transparent 78%);
-    filter:blur(42px); animation:haloPulse 5.6s ease-in-out infinite -2.1s;
-  }
-  @keyframes haloPulse{
-    0%,100%{ opacity:.72; transform:scale(.978); }
-    50%{ opacity:1; transform:scale(1.022); }
-  }
+  .ring-stage .ring-handle{ pointer-events:auto; cursor:grab; }
+  .ring-stage .ring-handle:active{ cursor:grabbing; }
+  .ring-stage .ring-handle circle{ transition:stroke-width .2s ease, r .2s ease; }
+  .ring-stage .ring-handle:hover circle{ stroke-width:2; }
 
   .hero-content{ position:relative; z-index:2; display:flex; flex-direction:column; align-items:center; }
   .hero h1{
@@ -379,12 +334,39 @@
 
 <main>
   <section class="hero">
-    <div class="halo-stage" aria-hidden="true">
-      <div class="halo-glow"></div>
-      <div class="halo-bloom"></div>
-      <div class="halo"></div>
-      <div class="halo-bottom"></div>
-    </div>
+    <!-- 可拖拽光环：拖动橙色手柄使圆环沿切线变形，松手后弹性回弹为呼吸光环 -->
+    <svg class="ring-stage" id="ringStage" aria-hidden="true">
+      <defs>
+        <radialGradient id="ringAura" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#54cbff" stop-opacity=".05"/>
+          <stop offset="62%" stop-color="#2b7fff" stop-opacity=".18"/>
+          <stop offset="86%" stop-color="#54cbff" stop-opacity=".42"/>
+          <stop offset="100%" stop-color="#54cbff" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="ringStroke" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#ffffff"/>
+          <stop offset="45%" stop-color="#dff8ff"/>
+          <stop offset="78%" stop-color="#8fdcff"/>
+          <stop offset="100%" stop-color="#e6fbff"/>
+        </linearGradient>
+        <filter id="ringBloom" x="-60%" y="-60%" width="220%" height="220%">
+          <feGaussianBlur stdDeviation="14" result="b1"/>
+          <feGaussianBlur in="SourceGraphic" stdDeviation="34" result="b2"/>
+          <feMerge><feMergeNode in="b2"/><feMergeNode in="b1"/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+        <filter id="ringSoft" x="-80%" y="-80%" width="260%" height="260%">
+          <feGaussianBlur stdDeviation="42"/>
+        </filter>
+      </defs>
+      <ellipse id="ringAuraEl" cx="500" cy="480" rx="340" ry="340" fill="url(#ringAura)" filter="url(#ringSoft)"/>
+      <path id="ringGlow" fill="none" stroke="rgba(140,225,255,.52)" stroke-width="28" filter="url(#ringBloom)" stroke-linecap="round"/>
+      <path id="ringCore" fill="none" stroke="url(#ringStroke)" stroke-width="11" filter="url(#ringBloom)" stroke-linecap="round"/>
+      <path id="ringTether" fill="none" stroke="rgba(240,168,104,.85)" stroke-width="1.6" stroke-linecap="round"/>
+      <g class="ring-handle" id="ringHandle">
+        <circle r="15" fill="rgba(120,60,20,.45)" stroke="#f0a868" stroke-width="1.4"/>
+        <circle r="4.2" fill="#ffd8b0"/>
+      </g>
+    </svg>
 
     <div class="hero-content">
       <h1>Octo<em>Migrate</em></h1>
@@ -629,6 +611,126 @@
 </main>
 
 <script>
+  // 可拖拽呼吸光环：圆环在呼吸缩放的同时可被橙色手柄沿切线拉成椭圆并弹性回弹。
+  // 使用 SVG 路径而非 CSS 圆，便于让圆环随拖拽产生局部尖角与细线牵引效果。
+  (function () {
+    var stage = document.getElementById('ringStage');
+    var aura = document.getElementById('ringAuraEl');
+    var glow = document.getElementById('ringGlow');
+    var core = document.getElementById('ringCore');
+    var tether = document.getElementById('ringTether');
+    var handle = document.getElementById('ringHandle');
+    if (!stage || !core) return;
+
+    // 视口像素坐标：viewBox 与实际尺寸一致，保证圆环在任何宽高比下都是正圆
+    var W = 0, H = 0, cx = 0, cy = 0, baseR = 0;
+    function resize() {
+      W = Math.max(320, window.innerWidth);
+      H = Math.max(400, window.innerHeight);
+      stage.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+      cx = W / 2;
+      cy = H * 0.48;
+      baseR = Math.min(W, H) * 0.40;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+    var dragging = false;
+    var pullAngle = -0.34;         // 手柄所在方位（弧度，随拖拽改变）
+    var pull = 0;                  // 当前拉出量（0–1）
+    var targetPull = 0;
+    var vel = 0;                   // 弹性回弹速度
+    var hover = false;
+    var startX = 0, startY = 0, startPull = 0;
+
+    function toView(e) {
+      var r = stage.getBoundingClientRect();
+      return {
+        x: (e.clientX - r.left) / r.width * W,
+        y: (e.clientY - r.top) / r.height * H
+      };
+    }
+
+    function handlePoint(angle, breath, amount) {
+      var r = baseR * breath + amount * baseR * 0.45;
+      return { x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r };
+    }
+
+    function ringPath(breath, amount, angle) {
+      // 以 64 段极坐标采样；拉出点在 angle 处形成局部尖角，其余部分保持圆环
+      // 对侧同步收窄，拉出侧鼓起，形成参考图那种斜椭圆轮廓
+      var n = 96, d = '';
+      for (var i = 0; i <= n; i++) {
+        var a = i / n * Math.PI * 2;
+        var diff = Math.atan2(Math.sin(a - angle), Math.cos(a - angle));
+        var local = Math.exp(-(diff * diff) / 0.55);
+        var opposite = Math.max(0, -Math.cos(diff));
+        var r = baseR * breath + amount * baseR * (0.40 * local - 0.24 * opposite);
+        var x = cx + Math.cos(a) * r;
+        var y = cy + Math.sin(a) * r;
+        d += (i === 0 ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1);
+      }
+      return d + 'Z';
+    }
+
+    function frame(ts) {
+      var breath = 1 + Math.sin(ts / 890) * 0.022;
+      if (!dragging) {
+        // 弹性回弹：带阻尼的弹簧，松手后回到呼吸圆环
+        var force = -targetPull * 0.12 - vel * 0.16;
+        vel += force;
+        pull += vel;
+        if (Math.abs(pull) < 0.001 && Math.abs(vel) < 0.001) { pull = 0; vel = 0; }
+      }
+      var p = Math.max(0, Math.min(1, pull));
+      var path = ringPath(breath, p, pullAngle);
+      glow.setAttribute('d', path);
+      core.setAttribute('d', path);
+      var r = baseR * breath;
+      aura.setAttribute('rx', (r + 70).toFixed(1));
+      aura.setAttribute('ry', (r + 70).toFixed(1));
+      var hp = handlePoint(pullAngle, breath, p);
+      handle.setAttribute('transform', 'translate(' + hp.x.toFixed(1) + ',' + hp.y.toFixed(1) + ')');
+      handle.style.opacity = (hover || dragging || p > 0.02) ? '1' : '0.55';
+      // 牵引细线从手柄向环外延伸，呼应参考图的红色切线
+      var tx = hp.x + Math.cos(pullAngle) * 260;
+      var ty = hp.y + Math.sin(pullAngle) * 260;
+      tether.setAttribute('d', 'M' + hp.x.toFixed(1) + ' ' + hp.y.toFixed(1) + 'L' + tx.toFixed(1) + ' ' + ty.toFixed(1));
+      tether.style.opacity = (hover || dragging || p > 0.02) ? '0.72' : '0';
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+
+    handle.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      dragging = true;
+      var pt = toView(e);
+      startX = pt.x; startY = pt.y; startPull = pull;
+      // 从手柄当前位置往环心方向拉为收回，往外为拉出
+      var hp = handlePoint(pullAngle, 1, pull);
+      dragDx = hp.x - startX;
+      dragDy = hp.y - startY;
+      try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    var dragDx = 0, dragDy = 0;
+    window.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      var pt = toView(e);
+      var dx = pt.x + dragDx - startX, dy = pt.y + dragDy - startY;
+      targetPull = Math.max(0, Math.min(1, startPull + (dx * Math.cos(pullAngle) + dy * Math.sin(pullAngle)) / 220));
+      pull = targetPull; vel = 0;
+    });
+    function release(e) {
+      if (!dragging) return;
+      dragging = false;
+      targetPull = 0;
+      try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
+    }
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    stage.addEventListener('pointerenter', function () { hover = true; });
+    stage.addEventListener('pointerleave', function () { hover = false; });
+  })();
+
   // 鼠标跟随光斑与光环视差：仅指针精确设备启用，rAF 合并写 CSS 变量，避免逐次触发重排
   (function () {
     var root = document.documentElement, raf = 0, px = 0, py = 0;
