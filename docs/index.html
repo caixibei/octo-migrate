@@ -118,37 +118,42 @@
             box-shadow:0 0 10px rgba(46,230,197,.95); animation:livePulse 2.4s ease-in-out infinite; }
   @keyframes livePulse{ 0%,100%{ opacity:.65; } 50%{ opacity:1; } }
 
-  /* ---------- Hero：可拖拽变形的呼吸光环（参考 Gemini 主页） ---------- */
+  /* ---------- Hero：流体光环只作为标题背光，页面重心回到文字与下载入口 ---------- */
   .hero{
     position:relative; min-height:100vh; display:flex; flex-direction:column;
     align-items:center; justify-content:center; text-align:center;
     padding:118px 20px 72px; overflow:hidden;
   }
-  /* 光环舞台：满屏 SVG，坐标与视口一致，拖拽手柄直接定位在环上 */
+  /* 光环舞台：满屏 SVG，坐标与视口一致；环心由 .hero-stage 实测，保证与标题同心 */
   .ring-stage{
     position:absolute; inset:0; width:100%; height:100%;
-    pointer-events:none; z-index:0;
+    pointer-events:none; z-index:0; opacity:.78;
   }
-  .ring-stage .ring-handle{ pointer-events:auto; cursor:grab; }
-  .ring-stage .ring-handle:active{ cursor:grabbing; }
-  .ring-stage .ring-handle circle{ transition:stroke-width .2s ease, r .2s ease; }
-  .ring-stage .ring-handle:hover circle{ stroke-width:2; }
 
-  .hero-content{ position:relative; z-index:2; display:flex; flex-direction:column; align-items:center; }
+  /* 标题与副标题独占环内区域；介绍与按钮落在环外，避免整页被圆环框住 */
+  .hero-stage{
+    position:relative; z-index:2; flex:0 0 auto;
+    display:grid; place-items:center; width:100%; height:min(50vh, 400px);
+  }
+  .hero-content{ display:flex; flex-direction:column; align-items:center; }
   .hero h1{
-    margin:0; font-size:clamp(46px, 8vw, 88px); line-height:1.02; font-weight:700;
+    margin:0; font-size:clamp(30px, 3.8vw, 48px); line-height:1.06; font-weight:700;
     letter-spacing:-.03em; color:#fff;
-    text-shadow:0 0 42px rgba(84,203,255,.28);
+    text-shadow:0 0 32px rgba(84,203,255,.22);
     animation:heroIn 1.1s var(--ease) both;
   }
   .hero h1 em{ font-style:normal; color:#fff; }
   .hero .sub{
-    margin:14px 0 0; font-size:clamp(11px, 1.2vw, 13px); letter-spacing:.46em; text-indent:.46em;
+    margin:12px 0 0; font-size:clamp(10px, 1vw, 12px); letter-spacing:.42em; text-indent:.42em;
     color:#eaf6ff; font-weight:600; text-transform:uppercase;
     animation:heroIn 1.1s .12s var(--ease) both;
   }
+  .hero-lower{
+    position:relative; z-index:2; display:flex; flex-direction:column; align-items:center;
+    width:100%; margin-top:36px;
+  }
   .hero .lede{
-    margin:26px 0 0; max-width:540px; font-size:clamp(14px, 1.15vw, 15.5px); line-height:1.9;
+    margin:0 auto; max-width:560px; font-size:clamp(13px, 1.1vw, 14.5px); line-height:1.85;
     color:var(--dim); text-wrap:pretty;
     animation:heroIn 1.1s .22s var(--ease) both;
   }
@@ -160,8 +165,8 @@
 
   /* Hero 底部胶囊按钮组：半透明磨砂胶囊 */
   .hero-actions{
-    position:relative; z-index:2; display:flex; flex-wrap:wrap; justify-content:center; gap:10px;
-    margin-top:clamp(34px, 6vh, 64px);
+    display:flex; flex-wrap:wrap; justify-content:center; gap:10px;
+    margin-top:clamp(26px, 4vh, 38px);
     animation:heroIn 1.1s .34s var(--ease) both;
   }
   .cta{
@@ -179,7 +184,7 @@
   }
   .cta.primary:hover{ background:rgba(84,203,255,.32); box-shadow:0 14px 40px rgba(43,127,255,.42); }
   .subline{
-    position:relative; z-index:2; margin:22px 0 0; font-family:var(--mono); font-size:12px;
+    margin:20px 0 0; font-family:var(--mono); font-size:12px;
     color:var(--faint); letter-spacing:.01em; animation:heroIn 1.1s .44s var(--ease) both;
   }
   .subline a{ color:#9fb4cb; text-decoration:none; border-bottom:1px solid rgba(159,180,203,.32); }
@@ -334,66 +339,73 @@
 
 <main>
   <section class="hero">
-    <!-- 可拖拽光环：拖动橙色手柄使圆环沿切线变形，松手后弹性回弹为呼吸光环 -->
+    <!-- 流体光环：细亮核心 + 柔和青蓝辉光，随指针压缩、拉伸与局部凹陷，弹性回弹 -->
     <svg class="ring-stage" id="ringStage" aria-hidden="true">
       <defs>
-        <radialGradient id="ringAura" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="#54cbff" stop-opacity=".05"/>
-          <stop offset="62%" stop-color="#2b7fff" stop-opacity=".18"/>
-          <stop offset="86%" stop-color="#54cbff" stop-opacity=".42"/>
+        <radialGradient id="ringAura" cx="50%" cy="62%" r="52%">
+          <stop offset="0%" stop-color="#54cbff" stop-opacity=".03"/>
+          <stop offset="58%" stop-color="#2b7fff" stop-opacity=".10"/>
+          <stop offset="84%" stop-color="#54cbff" stop-opacity=".22"/>
           <stop offset="100%" stop-color="#54cbff" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="ringFloor" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#54cbff" stop-opacity=".22"/>
+          <stop offset="55%" stop-color="#2b7fff" stop-opacity=".09"/>
+          <stop offset="100%" stop-color="#2b7fff" stop-opacity="0"/>
         </radialGradient>
         <linearGradient id="ringStroke" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#ffffff"/>
-          <stop offset="45%" stop-color="#dff8ff"/>
-          <stop offset="78%" stop-color="#8fdcff"/>
-          <stop offset="100%" stop-color="#e6fbff"/>
+          <stop offset="48%" stop-color="#e8faff"/>
+          <stop offset="82%" stop-color="#a6e4ff"/>
+          <stop offset="100%" stop-color="#ffffff"/>
         </linearGradient>
-        <filter id="ringBloom" x="-60%" y="-60%" width="220%" height="220%">
-          <feGaussianBlur stdDeviation="14" result="b1"/>
-          <feGaussianBlur in="SourceGraphic" stdDeviation="34" result="b2"/>
+        <filter id="ringBloom" x="-70%" y="-70%" width="240%" height="240%">
+          <feGaussianBlur stdDeviation="10" result="b1"/>
+          <feGaussianBlur in="SourceGraphic" stdDeviation="26" result="b2"/>
           <feMerge><feMergeNode in="b2"/><feMergeNode in="b1"/><feMergeNode in="SourceGraphic"/></feMerge>
         </filter>
         <filter id="ringSoft" x="-80%" y="-80%" width="260%" height="260%">
-          <feGaussianBlur stdDeviation="42"/>
+          <feGaussianBlur stdDeviation="38"/>
         </filter>
       </defs>
       <ellipse id="ringAuraEl" cx="500" cy="480" rx="340" ry="340" fill="url(#ringAura)" filter="url(#ringSoft)"/>
-      <path id="ringGlow" fill="none" stroke="rgba(140,225,255,.52)" stroke-width="28" filter="url(#ringBloom)" stroke-linecap="round"/>
-      <path id="ringCore" fill="none" stroke="url(#ringStroke)" stroke-width="11" filter="url(#ringBloom)" stroke-linecap="round"/>
-      <path id="ringTether" fill="none" stroke="rgba(240,168,104,.85)" stroke-width="1.6" stroke-linecap="round"/>
-      <g class="ring-handle" id="ringHandle">
-        <circle r="15" fill="rgba(120,60,20,.45)" stroke="#f0a868" stroke-width="1.4"/>
-        <circle r="4.2" fill="#ffd8b0"/>
-      </g>
+      <ellipse id="ringFloorEl" cx="500" cy="660" rx="240" ry="90" fill="url(#ringFloor)" filter="url(#ringSoft)"/>
+      <path id="ringGlow" fill="none" stroke="rgba(100,208,255,.34)" stroke-width="20" filter="url(#ringBloom)" stroke-linecap="round"/>
+      <path id="ringBright" fill="none" stroke="rgba(226,248,255,.72)" stroke-width="7" filter="url(#ringSoft)" stroke-linecap="round"/>
+      <path id="ringCore" fill="none" stroke="url(#ringStroke)" stroke-width="3.2" stroke-linecap="round"/>
     </svg>
 
-    <div class="hero-content">
-      <h1>Octo<em>Migrate</em></h1>
-      <p class="sub">For MySQL</p>
+    <div class="hero-stage" id="heroStage">
+      <div class="hero-content">
+        <h1>Octo<em>Migrate</em></h1>
+        <p class="sub">For MySQL</p>
+      </div>
+    </div>
+
+    <div class="hero-lower">
       <p class="lede">
         把数 GB 的 <b>mysqldump</b> 拆成均衡分片，多线程并行灌入 MySQL，导入后逐表 <b>COUNT(*)</b> 核对行数。
         Windows 桌面工具，本机解析，不上传文件与库内数据。
       </p>
-    </div>
 
-    <div class="hero-actions">
-      <a class="cta primary" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">
-        下载最新版本
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>
-      </a>
-      <a class="cta" href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">
-        在 GitHub 查看源码
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>
-      </a>
-      <a class="cta" href="https://github.com/caixibei/octo-migrate/blob/main/LICENSE" target="_blank" rel="noopener">
-        MIT 许可证
-      </a>
+      <div class="hero-actions">
+        <a class="cta primary" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">
+          下载最新版本
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>
+        </a>
+        <a class="cta" href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">
+          在 GitHub 查看源码
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>
+        </a>
+        <a class="cta" href="https://github.com/caixibei/octo-migrate/blob/main/LICENSE" target="_blank" rel="noopener">
+          MIT 许可证
+        </a>
+      </div>
+      <p class="subline">
+        <a href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">github.com/caixibei/octo-migrate</a>
+        · Windows 10 / 11 · 免安装便携版 + NSIS 安装包
+      </p>
     </div>
-    <p class="subline">
-      <a href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">github.com/caixibei/octo-migrate</a>
-      · Windows 10 / 11 · 免安装便携版 + NSIS 安装包
-    </p>
   </section>
 
   <section class="section reveal" id="features">
@@ -611,82 +623,111 @@
 </main>
 
 <script>
-  // 鼠标吸附形变光环：圆环始终跟随鼠标位置产生局部回缩/鼓起，
-  // 鼠标远离后弹性回弹为正圆，同时叠加呼吸缩放（参考 Gemini 主页交互）。
+  // 流体光环：指针与环心的相对位置驱动椭圆压缩、长轴旋转与局部凹陷，
+  // 各分量用弹簧平滑追随并在指针离开后回弹；环心由标题容器实测，保证与文字同心。
   (function () {
     var stage = document.getElementById('ringStage');
+    var heroStage = document.getElementById('heroStage');
     var aura = document.getElementById('ringAuraEl');
+    var floor = document.getElementById('ringFloorEl');
     var glow = document.getElementById('ringGlow');
+    var bright = document.getElementById('ringBright');
     var core = document.getElementById('ringCore');
-    var tether = document.getElementById('ringTether');
-    var handle = document.getElementById('ringHandle');
-    if (!stage || !core) return;
-
-    // 隐藏上一版拖拽手柄与牵引线，本版不需要显式手柄
-    handle.style.display = 'none';
-    tether.style.display = 'none';
+    if (!stage || !heroStage || !core) return;
 
     var W = 0, H = 0, cx = 0, cy = 0, baseR = 0;
     function resize() {
       W = Math.max(320, window.innerWidth);
       H = Math.max(400, window.innerHeight);
       stage.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-      cx = W / 2;
-      cy = H * 0.46;
-      baseR = Math.min(W, H) * 0.36;
+      var box = heroStage.getBoundingClientRect();
+      cx = box.left + box.width / 2;
+      cy = box.top + box.height / 2;
+      baseR = Math.min(box.width * 0.48, box.height * 0.48);
     }
     resize();
     window.addEventListener('resize', resize);
 
-    // 鼠标位置（视口坐标）与影响强度：靠近圆环时形变最大，远离时回弹
-    var mx = -9999, my = -9999, active = false;
-    var deform = 0, targetDeform = 0, vel = 0;
-    var mouseAngle = 0, smoothAngle = 0;
+    var mx = -9999, my = -9999;
+    // 弹簧状态：水平压缩、切向剪切、长轴倾角、局部凹陷、局部拉长
+    var sx = 1, sy = 1, sh = 0, tilt = 0, dent = 0, stretch = 0;
+    var tsx = 1, tsy = 1, tsh = 0, ttilt = 0, tdent = 0, tstretch = 0;
+    var vsx = 0, vsy = 0, vsh = 0, vtilt = 0, vdent = 0, vstretch = 0;
 
+    // 指针进入环的 2.2 倍半径范围开始响应，越靠近环缘形变越强，越过中心则回弹
     window.addEventListener('pointermove', function (e) {
       mx = e.clientX; my = e.clientY;
       var dx = mx - cx, dy = my - cy;
       var dist = Math.hypot(dx, dy);
-      // 只在鼠标接近圆环附近时形变（0.55R ~ 1.75R 区间最明显）
-      var band = Math.exp(-Math.pow((dist - baseR) / (baseR * 0.65), 2));
-      targetDeform = Math.min(1, band * 1.15);
-      mouseAngle = Math.atan2(dy, dx);
-      active = true;
+      var proximity = Math.max(0, 1 - dist / (baseR * 2.2));
+      var ringBand = Math.exp(-Math.pow((dist - baseR * 0.82) / (baseR * 0.85), 2));
+      var angle = Math.atan2(dy, dx);
+      var cos = Math.cos(angle), sin = Math.sin(angle);
+      // 把指针方向分解为「沿轴压缩」与「切向剪切」，使椭圆能斜向压扁而不是生硬缩放
+      var axis = cos * cos - sin * sin;
+      var shear = 2 * sin * cos;
+      tsx = 1 - proximity * (0.10 + 0.42 * axis * axis);
+      tsy = 1 - proximity * (0.10 + 0.42 * shear * shear);
+      tsh = proximity * 0.16 * axis * shear;
+      ttilt = proximity * angle * 0.22;
+      tdent = ringBand * 0.34;
+      tstretch = ringBand * 0.16;
     }, { passive: true });
-    window.addEventListener('pointerleave', function () { targetDeform = 0; active = false; });
+    window.addEventListener('pointerleave', function () {
+      tsx = 1; tsy = 1; tsh = 0; ttilt = 0; tdent = 0; tstretch = 0;
+    });
 
-    function ringPath(breath, amount, angle) {
-      // 鼠标所在方位让圆环局部凹陷，其余部分保持自然圆度；宽高斯平滑过渡，不出现折角
-      var n = 120, d = '';
+    // 弹簧：顺滑追随指针，离开时带阻尼回弹，不出现生硬跳变
+    function spring(cur, target, vel, k, damp) {
+      vel += (target - cur) * k - vel * damp;
+      return [cur + vel, vel];
+    }
+
+    function ringPath(breath, squash, shear, tilt, dent, stretch) {
+      // 在椭圆基底上叠加指针方位的局部凹陷与对侧微拉长，整体轮廓保持连续圆润
+      var n = 128, d = '';
+      var ca = Math.cos(tilt), sa = Math.sin(tilt);
+      var angle = Math.atan2(my - cy, mx - cx);
       for (var i = 0; i <= n; i++) {
         var a = i / n * Math.PI * 2;
         var diff = Math.atan2(Math.sin(a - angle), Math.cos(a - angle));
-        var local = Math.exp(-(diff * diff) / 1.15);
-        var r = baseR * breath * (1 - amount * 0.26 * local);
-        var x = cx + Math.cos(a) * r;
-        var y = cy + Math.sin(a) * r;
+        var local = Math.exp(-(diff * diff) / 0.85);
+        var opposite = Math.exp(-(Math.PI - Math.abs(diff)) * (Math.PI - Math.abs(diff)) / 0.9);
+        var r = baseR * breath * (1 - dent * local + stretch * opposite);
+        var ex = Math.cos(a) * r * squash;
+        var ey = Math.sin(a) * r / squash + ex * shear;
+        var x = cx + ex * ca - ey * sa;
+        var y = cy + ex * sa + ey * ca;
         d += (i === 0 ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1);
       }
       return d + 'Z';
     }
 
     function frame(ts) {
-      var breath = 1 + Math.sin(ts / 950) * 0.025;
-      // 弹簧追随目标形变，鼠标移开后弹性回弹
-      vel += (targetDeform - deform) * 0.055 - vel * 0.14;
-      deform += vel;
-      if (Math.abs(deform) < 0.001 && Math.abs(vel) < 0.001) { deform = 0; vel = 0; }
-      // 角度平滑插值，避免鼠标快速移动时环面跳变
-      var da = Math.atan2(Math.sin(mouseAngle - smoothAngle), Math.cos(mouseAngle - smoothAngle));
-      smoothAngle += da * 0.14;
-      var path = ringPath(breath, Math.max(0, deform), smoothAngle);
+      var r = spring(sx, tsx, vsx, 0.055, 0.16); sx = r[0]; vsx = r[1];
+      r = spring(sy, tsy, vsy, 0.055, 0.16); sy = r[0]; vsy = r[1];
+      r = spring(sh, tsh, vsh, 0.055, 0.16); sh = r[0]; vsh = r[1];
+      r = spring(tilt, ttilt, vtilt, 0.045, 0.15); tilt = r[0]; vtilt = r[1];
+      r = spring(dent, tdent, vdent, 0.06, 0.16); dent = r[0]; vdent = r[1];
+      r = spring(stretch, tstretch, vstretch, 0.06, 0.16); stretch = r[0]; vstretch = r[1];
+
+      var breath = 1 + Math.sin(ts / 1100) * 0.018;
+      var squash = Math.sqrt(Math.max(0.55, sx) / Math.max(0.55, sy));
+      var path = ringPath(breath, squash, sh, tilt, Math.max(0, dent), Math.max(0, stretch));
       glow.setAttribute('d', path);
+      bright.setAttribute('d', path);
       core.setAttribute('d', path);
-      var r = baseR * breath;
+
+      var rx = baseR * breath * Math.sqrt(Math.max(0.55, sx));
+      var ry = baseR * breath * Math.sqrt(Math.max(0.55, sy));
       aura.setAttribute('cx', cx);
       aura.setAttribute('cy', cy);
-      aura.setAttribute('rx', (r + baseR * 0.32).toFixed(1));
-      aura.setAttribute('ry', (r + baseR * 0.32).toFixed(1));
+      aura.setAttribute('rx', (rx + baseR * 0.34).toFixed(1));
+      aura.setAttribute('ry', (ry + baseR * 0.34).toFixed(1));
+      floor.setAttribute('cx', cx);
+      floor.setAttribute('cy', (cy + baseR * 0.92).toFixed(1));
+      floor.setAttribute('rx', (baseR * 0.92).toFixed(1));
+      floor.setAttribute('ry', (baseR * 0.30).toFixed(1));
       requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
