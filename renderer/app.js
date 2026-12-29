@@ -1541,8 +1541,10 @@
    * 渲染激进模式预览：每项参数一个独立开关，并写明开启后的作用与代价。
    *
    * <p>数据来源：第二步「测试连接」探测到的参数当前值与可执行性、已保存的勾选集合；
-   * 处理：每行是「开关 + 参数名 + 当前值 → 导入值 + 作用 + 代价」；不可执行项开关禁用；
-   * 结果去向：勾选集合参与保存、底部阻断判断与导入请求。</p>
+   * 处理：每行是「开关 + 参数名 + 当前值 → 导入值 + 作用 + 代价」；不可执行项开关禁用。
+   * 双写缓冲按当前值两态展示：已关闭时开关固定选中（该优化已生效、导入期间保持原值），
+   * 开启时保持未选中；两种状态开关均不可操作，不参与勾选集合，风险与导入后建议写在
+   * 「代价与风险」列；结果去向：勾选集合参与保存、底部阻断判断与导入请求。</p>
    */
   function renderAggr() {
     aggrTable.textContent = '';
@@ -1576,6 +1578,10 @@
 
     items.forEach(function (item) {
       var tr = document.createElement('tr');
+      // 双写缓冲按当前值两态展示：官方禁止在线在开启态与 OFF 间切换，本工具不执行该项；
+      // 已关闭时开关固定选中表示「优化已生效」，开启时保持未选中；两种状态均不可操作
+      var dwFixedOn = !item.available && item.id === 'doublewrite'
+        && item.current !== null && String(item.current).toUpperCase() === 'OFF';
 
       var toggle = document.createElement('td');
       toggle.className = 'toggle';
@@ -1583,7 +1589,7 @@
       box.type = 'checkbox';
       box.className = 'aggr-item';
       box.setAttribute('data-id', item.id);
-      box.checked = !!chosen[item.id];
+      box.checked = dwFixedOn || !!chosen[item.id];
       box.disabled = !item.available;
       toggle.appendChild(box);
 
@@ -1596,7 +1602,7 @@
       var currentText = item.current === null ? '—' : formatAggrValue(item.name, item.current);
       value.textContent = item.available
         ? currentText + ' → ' + formatAggrValue(item.name, item.target)
-        : currentText + ' · ' + t('aggr.na');
+        : currentText;
 
       var effect = document.createElement('td');
       effect.className = 'note';
@@ -1604,7 +1610,11 @@
 
       var impact = document.createElement('td');
       impact.className = 'note';
-      impact.textContent = item.available ? t(item.impactKey) : t(item.skipNoteKey || 'aggr.naNote');
+      // 双写缓冲的风险说明按当前值区分：已关闭写保持原状与导入后建议，
+      // 开启态写官方禁止在线关闭与 my.ini 停机改法的建议
+      impact.textContent = item.available
+        ? t(item.impactKey)
+        : (dwFixedOn ? t('aggr.dwOffImpact') : t(item.skipNoteKey || 'aggr.naNote'));
 
       tr.appendChild(toggle);
       tr.appendChild(name);

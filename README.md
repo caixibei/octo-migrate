@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.4.1--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.4.2--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -45,6 +45,7 @@
 
 - [📖 简介](#intro)
 - [✨ 特性](#features)
+- [🎛️ 0.4.2-beta 参数说明与界面优化](#changelog-0.4.2)
 - [🐞 0.4.1-beta 自增列修复](#changelog-0.4.1)
 - [🚀 0.4.0-beta 导入性能](#changelog-0.4.0)
 - [🩹 0.3.1-beta 界面修复](#changelog-0.3.1)
@@ -55,6 +56,7 @@
 - [🗂️ 目录结构](#structure)
 - [🔐 权限预设](#grants)
 - [🧩 目标实例配置建议](#instance-tuning)
+- [🎛️ 激进模式参数与 my.ini 对照](#aggressive-params)
 - [⚠️ 使用须知](#cautions)
 - [🔒 软件说明](#privacy)
 - [🛡️ 免责声明](#disclaimer)
@@ -98,6 +100,13 @@
 | 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`）；关于弹窗免责声明为「加粗标题 + 编号条例」结构，中英文案同步 |
 
 ---
+
+<a name="changelog-0.4.2"></a>
+## 🎛️ 0.4.2-beta 参数说明与界面优化（2026-12-29）
+
+- 🎛️ **激进模式参数与 my.ini 对照**：界面「代价与风险」列与下方「激进模式参数与 my.ini 对照」章节写明三个参数对应的 `my.ini` 配置项、取值作用与风险、以及导入结束后的建议事项；恢复成功无需处理，恢复失败按日志手工核对。
+- 🔘 **双写缓冲按当前状态展示**：`innodb_doublewrite` 不再显示「不可改」——已关闭（`OFF`）时开关固定选中，表示该优化已生效、导入保持原状，并写明长期关闭的风险与恢复保护的 `my.ini` 改法；开启时保持未选中并写明官方禁止在线在开启态与 `OFF` 间切换。工具仍不执行该项。
+- 🪟 **界面细节**：运行页概览统计行字号减小 2 号（标签 12→11 px、数值 14→13 px）；初始窗口按工作区占比略微调大（宽 76%→82%、高 78%→84%）。
 
 <a name="changelog-0.4.1"></a>
 ## 🐞 0.4.1-beta 自增列修复（2026-12-28）
@@ -241,6 +250,58 @@ npm run dist
 > 实例配置需要重启 MySQL 才能生效（`innodb_buffer_pool_size`、`innodb_redo_log_capacity` 等为只读启动参数）。工具的「激进开关」只能调整可在运行期修改的参数（`innodb_flush_log_at_trx_commit`、`sync_binlog`），导入结束后自动恢复原值，不改变实例配置文件。
 
 导入开始后，日志中的「导入体检」会给出不达标项与建议值，可直接按日志提示修改。
+
+---
+
+<a name="aggressive-params"></a>
+## 🎛️ 激进模式参数与 my.ini 对照
+
+第三步的「激进模式」列表逐项独立开关，勾选的项在导入前 `SET GLOBAL` 调整、导入结束后按原值恢复；未勾选项完全不执行任何语句。下表给出每个参数与 `my.ini` 配置项的对应关系、各取值的作用与风险，以及导入结束后的核对事项。
+
+### innodb_flush_log_at_trx_commit（事务提交刷盘策略）
+
+| my.ini 配置 | 取值 | 作用 | 风险 |
+|---|---|---|---|
+| `innodb_flush_log_at_trx_commit` | `1`（默认） | 每次事务提交都把 redo 日志写入并刷盘，完整 ACID 保证 | 最慢，批量导入时每次提交都多一次 fsync 等待 |
+| | `2` | 提交时只把日志写到操作系统缓冲，每秒统一刷盘一次 | **崩溃或断电最多丢失约 1 秒已提交事务**；金融、账务等不容忍丢数据的库不适合长期保持 `2` |
+| | `0` | 日志写入与刷盘全部每秒一次 | 同样最多丢 1 秒事务，且连「提交时写入」都省去，崩溃丢失窗口略大于 `2` |
+
+- **工具行为**：勾选后导入期间设为 `2`，导入结束自动恢复为导入前的值（通常为 `1`）。
+- **导入结束后建议**：恢复成功的日志为「激进模式参数已恢复为导入前的值」，无需处理；若出现恢复失败告警，按日志在实例上手工执行 `SET GLOBAL innodb_flush_log_at_trx_commit = 1`（原值见同条日志）。
+- **my.ini 写法**（长期生效需写入配置并重启）：`innodb_flush_log_at_trx_commit=1`。
+
+### sync_binlog（binlog 刷盘策略）
+
+| my.ini 配置 | 取值 | 作用 | 风险 |
+|---|---|---|---|
+| `sync_binlog` | `1`（默认） | 每次提交组都把 binlog 同步刷盘，崩溃后不丢已提交事务 | 每次提交多一次 fsync；实例开启 binlog 时批量导入收益明显 |
+| | `0` | MySQL 不主动刷 binlog，交给操作系统调度 | **崩溃时可能丢失最后少量 binlog 事件**，从库同步会缺事务、基于 binlog 的时点恢复粒度变粗；有主从复制或依赖 binlog 做备份的实例不适合长期保持 `0` |
+| | `N`（>1） | 每 N 个提交组刷盘一次 | 折中方案，崩溃丢失窗口扩大到 N 个提交组 |
+
+- **工具行为**：勾选后导入期间设为 `0`，导入结束自动恢复；实例未开启 binlog 时该项无事可做。
+- **导入结束后建议**：同上，恢复成功无需处理；恢复失败按日志手工执行 `SET GLOBAL sync_binlog = 1`（原值见同条日志）。
+- **my.ini 写法**：`sync_binlog=1`。
+
+### innodb_doublewrite（双写缓冲，仅展示、不可勾选）
+
+| my.ini 配置 | 取值 | 作用 | 风险 |
+|---|---|---|---|
+| `innodb_doublewrite` | `ON`（默认） | 脏页先写入双写缓冲再落数据文件，崩溃时的「半页写」可由双写页修复 | 每次刷脏多一倍写入量，是 InnoDB 写入路径上最大的一笔开销 |
+| | `OFF` | 不写双写缓冲，写入路径开销减半 | **失去崩溃页修复保护**：断电或崩溃产生半页写时，表空间页损坏无法自动修复，可能整表不可读；官方禁止在线在开启态与 `OFF` 之间切换 |
+| | `DETECT_AND_RECOVER`（8.0.30+） | 与 `ON` 等价（完整双写） | 同 `ON` |
+| | `DETECT_ONLY`（8.0.30+） | 只写元数据用于检测半页写，不写页内容 | 检测到损坏但不自动修复，写入开销介于 `ON` 与 `OFF` 之间 |
+
+- **工具行为**：官方明确禁止在线在「开启态」与 `OFF` 之间切换（8.0.30 起仅 `ON` / `DETECT_AND_RECOVER` / `DETECT_ONLY` 三个开启态可在线互切），因此本工具**不执行该项**，只在界面上展示当前值：
+  - 当前值为 `OFF`：开关显示为固定选中（该优化已生效），导入期间保持原状、无遗留事项；
+  - 当前值为 `ON` 等开启态：开关保持未选中，风险与改法写在「代价与风险」列。
+- **导入结束后建议**：本项导入前后均不改变实例状态。若当前已关闭且希望恢复保护，编辑 `my.ini` 设 `innodb_doublewrite=ON`，**停机重启实例**后生效；重启前建议先做全量备份。
+- **my.ini 写法**：`innodb_doublewrite=ON`。
+
+### 与 my.ini 的关系
+
+- 上表三个参数中，`innodb_flush_log_at_trx_commit` 与 `sync_binlog` 支持运行期 `SET GLOBAL`，工具的调整**只作用于导入期间**，不写 `my.ini`；希望长期改变行为时才需要改配置文件并重启。
+- `innodb_doublewrite` 的开启↔关闭不支持在线切换，只能改 `my.ini` 后重启实例。
+- 配置文件位置：Windows 服务安装默认为 `my.ini`（常见于 MySQL 安装目录或 `C:\ProgramData\MySQL\MySQL Server 8.0\`），Linux 常见为 `/etc/my.cnf` 或 `/etc/mysql/my.cnf`；实际路径以 `SHOW VARIABLES LIKE 'datadir'` 所在配置为准，或用 `mysqld --help --verbose` 查看启动时加载的配置文件列表。
 
 ---
 

@@ -49,8 +49,10 @@ function scanCacheFile() {
  */
 function createWindow() {
   const workArea = screen.getPrimaryDisplay().workAreaSize;
-  const width = Math.max(920, Math.min(1040, Math.round(workArea.width * 0.76)));
-  const height = Math.max(640, Math.min(800, Math.round(workArea.height * 0.78)));
+  // 初始尺寸较早期版本各调大一档：宽 76%→82%、高 78%→84%，上下限同步放宽，
+  // 给第三步参数表与运行页概览留出更多横向空间；仍按工作区占比计算并设上限防小屏溢出
+  const width = Math.max(980, Math.min(1120, Math.round(workArea.width * 0.82)));
+  const height = Math.max(680, Math.min(860, Math.round(workArea.height * 0.84)));
 
   mainWindow = new BrowserWindow({
     width,

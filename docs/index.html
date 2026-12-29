@@ -329,7 +329,7 @@
 
     <div class="nav-cta">
       <a class="pill" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">
-        <i class="dotlive"></i>v0.4.1-beta
+        <i class="dotlive"></i>v0.4.2-beta
       </a>
       <a class="pill primary" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">下载</a>
     </div>
@@ -450,7 +450,7 @@
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8"/><path d="M4 12h6"/><path d="M4 17h8"/><path d="m15 6 2 2 4-4"/><path d="m15 15 2 2 4-4"/></svg></span>
         <div>
           <h3>激进开关逐项独立</h3>
-          <p>每个实例级调优项单独勾选，每行写明「当前值 → 导入值」「开启后的作用」「代价与风险」；未勾选项不执行任何 <code>SET GLOBAL</code>，导入结束后按原值恢复。</p>
+          <p>每个实例级调优项单独勾选，每行写明「当前值 → 导入值」「开启后的作用」「代价与风险」，并标注对应的 <code>my.ini</code> 配置项与导入后建议；未勾选项不执行任何 <code>SET GLOBAL</code>，导入结束后按原值恢复。<code>innodb_doublewrite</code> 按当前状态展示，已关闭时固定选中。</p>
         </div>
       </article>
       <article class="card">
@@ -647,7 +647,7 @@
       </nav>
     </div>
     <div class="foot-bottom">
-      <span>OctoMigrate For MySQL · v0.4.1-beta · MIT</span>
+      <span>OctoMigrate For MySQL · v0.4.2-beta · MIT</span>
       <span>Made for DBAs &amp; developers</span>
     </div>
   </footer>

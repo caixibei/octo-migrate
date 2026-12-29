@@ -170,7 +170,7 @@ async function probeServer(conn) {
     // 双写缓冲只支持在线在 ON / DETECT_AND_RECOVER / DETECT_ONLY 之间切换，
     // 官方明确禁止在线从开启态切到 OFF（会失去数据页内容恢复保护）。
     // 双写缓冲是实例级参数，在线关闭会让同实例其它库同时失去崩溃页修复能力，
-    // 因此本项始终标记为不可执行，在界面按「不可改」展示并说明原因。
+    // 因此本项始终标记为不可执行；界面按当前值两态展示（关闭态显示为已选中并给恢复建议）。
     const supported = item.name !== 'innodb_doublewrite' && item.target !== null;
     return {
       id: item.id,
