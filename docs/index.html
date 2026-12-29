@@ -227,6 +227,17 @@
   .card p{ margin:6px 0 0; font-size:13px; line-height:1.68; color:#8fa2b9; }
   .card code{ font-family:var(--mono); font-size:12px; color:#9ad9ff; }
 
+  /* 界面演示截图：两列网格展示运行页与关于弹窗 */
+  .shots{ display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:clamp(12px,1.6vw,18px); }
+  .shot{
+    margin:0; border-radius:18px; border:1px solid var(--line); overflow:hidden;
+    background:linear-gradient(160deg, rgba(255,255,255,.05), rgba(255,255,255,.015));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.07);
+  }
+  .shot img{ display:block; width:100%; height:auto; }
+  .shot figcaption{ padding:10px 14px 12px; font-size:12.5px; color:var(--dim); }
+  .shot figcaption b{ color:#eef5ff; font-weight:600; }
+
   /* 工作流程 SVG 图示 */
   .figure-card{
     border-radius:22px; border:1px solid var(--line); padding:clamp(14px,2vw,26px);
@@ -282,6 +293,7 @@
   @media (max-width: 980px){
     .nav-links{ display:none; }
     .features{ grid-template-columns:1fr; }
+    .shots{ grid-template-columns:1fr; }
   }
   @media (max-width: 640px){
     .bar{ padding:12px 0; }
@@ -306,15 +318,11 @@
   <div class="bar">
     <a class="brand" href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">
       <span class="mark">
-        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <svg viewBox="0 0 1084 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <defs><linearGradient id="mg" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0" stop-color="#9fe3ff"/><stop offset="0.55" stop-color="#54cbff"/><stop offset="1" stop-color="#2ee6c5"/>
           </linearGradient></defs>
-          <g fill="url(#mg)">
-            <circle cx="400.9" cy="317.8" r="52.7"/><circle cx="622.4" cy="317.8" r="52.7"/>
-            <path d="M852.35 744.51c-17.47 0-31.65-14.18-31.65-31.65V372.25c0-170.35-138.6-308.95-309.05-308.95-71 0-140.39 24.96-195.51 70.3-13.48 11.08-33.45 9.19-44.54-4.39-11.08-13.48-9.19-33.45 4.39-44.53 66.4-54.62 150.08-84.68 235.65-84.68 205.3 0 372.25 166.96 372.25 372.25v340.6c.1 17.48-14.08 31.66-31.55 31.66zM171.05 744.51c-17.47 0-31.65-14.18-31.65-31.65V372.25c0-60.81 15.18-121.32 43.94-174.84 8.29-15.38 27.46-21.17 42.84-12.98 15.38 8.29 21.17 27.46 12.98 42.84-23.77 44.43-36.45 94.56-36.45 144.99v340.6c0 17.47-14.18 31.65-31.65 31.65z"/>
-            <path d="M178.74 961.29c-98.56 0-178.74-80.18-178.74-178.74V635.47c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v147.08c0 63.61 51.82 115.43 115.43 115.43 17.47 0 31.65 14.18 31.65 31.65s-14.18 31.65-31.65 31.65zM281.59 919.15c-8.19 0-16.38-3.2-22.57-9.49-12.28-12.48-12.08-32.55.4-44.73 22.37-21.97 34.75-51.22 34.75-82.28V635.47c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v147.08c0 48.23-19.07 93.46-53.72 127.51-6.09 5.99-14.18 9.09-22.17 9.09zM844.56 961.29c-98.56 0-178.74-80.18-178.74-178.74V635.47c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v147.08c0 63.61 51.82 115.43 115.43 115.43s115.43-51.82 115.43-115.43V635.47c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v147.08c0 98.56-80.18 178.74-178.74 178.74zM511.65 945.81c-17.47 0-31.65-14.18-31.65-31.65V619.99c0-17.47 14.18-31.65 31.65-31.65s31.65 14.18 31.65 31.65v294.17c0 17.47-14.18 31.65-31.65 31.65z"/>
-          </g>
+          <path fill="url(#mg)" d="M847.644444 122.311111c2.844444 0 11.377778 2.844444 14.222223 2.844445 68.266667-8.533333 236.088889 68.266667 221.866666 93.866666-9.466311 5.233778-29.354667 9.329778-50.608355 13.698845-36.2496 7.441067-76.344889 15.655822-74.5472 31.812266 0 2.844444 2.844444 2.844444 2.844444 5.688889C1049.6 460.8 1032.533333 682.666667 867.555556 915.911111c-22.755556 31.288889-51.2 62.577778-82.488889 85.333333-19.911111 14.222222-28.444444 19.911111-42.666667 22.755556 79.644444-110.933333 116.622222-256 82.488889-398.222222C796.444444 497.777778 716.8 395.377778 614.4 329.955556h-5.688889q-2.844444 0-5.688889 2.844444c-8.533333 28.444444-5.688889 113.777778-22.755555 119.466667-22.755556 5.688889-62.577778-45.511111-88.177778-119.466667-8.533333-36.977778-8.533333-54.044444-5.688889-65.422222v-2.844445l-2.844444-2.844444c-68.266667-28.444444-122.311111-42.666667-133.688889-45.511111a776.715378 776.715378 0 0 0-5.688889-1.865956c-29.923556-9.716622-98.076444-31.857778-76.8-66.400711 25.6-39.822222 85.333333-51.2 128-62.577778C426.666667 34.133333 503.466667 2.844444 557.511111 0c54.044444 0 187.733333 28.444444 290.133333 122.311111zM773.688889 594.488889l-73.955556 119.466667h-88.177777l56.888888 93.866666-128 207.644445h-250.311111L162.133333 807.822222l56.888889-93.866666h-91.022222L0 506.311111 128 295.822222H375.466667l34.133333 56.888889 25.6-39.822222c0 14.222222 2.844444 31.288889 8.533333 54.044444 2.844444 2.844444 2.844444 8.533333 5.688889 11.377778L409.6 440.888889 349.866667 341.333333h-199.111111L51.2 503.466667l99.555556 162.133333h147.911111l-85.333334 139.377778L312.888889 967.111111h199.111111l99.555556-159.288889-85.333334-139.377778h147.911111L750.933333 546.133333c8.533333 14.222222 14.222222 31.288889 22.755556 48.355556z"/>
         </svg>
       </span>
       <span class="word">Octo<span>Migrate</span></span>
@@ -322,6 +330,7 @@
 
     <nav class="nav-links" aria-label="页面导航">
       <a href="#features">特性</a>
+      <a href="#screens">界面</a>
       <a href="#workflow">工作流程</a>
       <a href="#privacy">隐私</a>
       <a href="https://github.com/caixibei/octo-migrate" target="_blank" rel="noopener">GitHub</a>
@@ -329,7 +338,7 @@
 
     <div class="nav-cta">
       <a class="pill" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">
-        <i class="dotlive"></i>v0.4.2-beta
+        <i class="dotlive"></i>v0.5.0-beta
       </a>
       <a class="pill primary" href="https://github.com/caixibei/octo-migrate/releases" target="_blank" rel="noopener">下载</a>
     </div>
@@ -488,6 +497,46 @@
           <p>内置 SQL 高亮编辑器执行自定义语句，例如把生产数据里的真实邮箱换成假地址；脚本可记住，<code>mysql</code> 命令行与 <code>USE</code> 会被拦下。</p>
         </div>
       </article>
+      <article class="card">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+        <div>
+          <h3>全局设置与主题</h3>
+          <p>顶栏齿轮打开全局设置：浅色 / 暗色主题、界面与代码字体字号（自动读取本机字体，代码字体只列等宽）、语言、详细日志与激进导入参数总开关。</p>
+        </div>
+      </article>
+      <article class="card">
+        <span class="ico teal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg></span>
+        <div>
+          <h3>托盘常驻</h3>
+          <p>关闭窗口隐藏到系统托盘，导入任务在后台继续；托盘菜单提供打开应用、重启应用、退出应用，导入中重启会先确认。</p>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section class="section reveal" id="screens">
+    <div class="section-head">
+      <p class="eyebrow"><span class="line"></span>SCREENSHOTS</p>
+      <h2>运行界面</h2>
+      <p>第三步执行页的大进度、worker 细条与分级日志；导入完成后给出逐表行数校验结论。</p>
+    </div>
+    <div class="shots">
+      <figure class="shot">
+        <img src="screenshots/step3-ddl.png" alt="第三步执行页：建表阶段，进度 49.8%" width="1106" height="853" loading="lazy">
+        <figcaption><b>建表中</b>：阶段、表数量、INSERT 语句数与时间线日志</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="screenshots/step3-importing.png" alt="第三步执行页：并行灌数阶段，多 worker 进度条" width="1106" height="853" loading="lazy">
+        <figcaption><b>并行灌数</b>：各 worker 进度细条与当前分片</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="screenshots/step3-done.png" alt="第三步执行页：导入完成 100%，逐表校验行数一致" width="1106" height="853" loading="lazy">
+        <figcaption><b>导入完成</b>：逐表 COUNT(*) 校验通过，汇总各阶段耗时</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="screenshots/about.png" alt="关于弹窗：版本信息、免责声明与开源许可" width="1106" height="853" loading="lazy">
+        <figcaption><b>关于</b>：版本信息、免责声明与第三方许可</figcaption>
+      </figure>
     </div>
   </section>
 
@@ -647,7 +696,7 @@
       </nav>
     </div>
     <div class="foot-bottom">
-      <span>OctoMigrate For MySQL · v0.4.2-beta · MIT</span>
+      <span>OctoMigrate For MySQL · v0.5.0-beta · MIT</span>
       <span>Made for DBAs &amp; developers</span>
     </div>
   </footer>

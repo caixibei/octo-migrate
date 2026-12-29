@@ -20,8 +20,10 @@
       <button class="lang-btn icon-btn" id="repoBtn" type="button" aria-label="GitHub" title="GitHub">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" fill="currentColor"/></svg>
       </button>
+      <button class="lang-btn icon-btn" id="settingsBtn" type="button" aria-label="设置" title="设置" data-i18n-title="settings.title">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 5.2A2.8 2.8 0 1 0 8 10.8 2.8 2.8 0 0 0 8 5.2zm6.4 2.8c0 .4-.05.8-.13 1.17l1.2.94a.5.5 0 0 1 .12.65l-1.13 1.96a.5.5 0 0 1-.6.22l-1.4-.57a5.4 5.4 0 0 1-1.02.6l-.21 1.5a.5.5 0 0 1-.5.43H8.27a.5.5 0 0 1-.5-.43l-.2-1.5a5.4 5.4 0 0 1-1.03-.6l-1.4.57a.5.5 0 0 1-.6-.22L3.4 10.76a.5.5 0 0 1 .12-.65l1.2-.94A5.4 5.4 0 0 1 4.6 8c0-.4.04-.79.13-1.17l-1.2-.94a.5.5 0 0 1-.13-.65l1.14-1.96a.5.5 0 0 1 .6-.22l1.4.57c.31-.24.66-.44 1.02-.6l.21-1.5a.5.5 0 0 1 .5-.43h2.26c.25 0 .46.18.5.43l.2 1.5c.37.16.71.36 1.03.6l1.4-.57a.5.5 0 0 1 .6.22l1.13 1.96a.5.5 0 0 1-.12.65l-1.2.94c.08.38.13.77.13 1.17z"/></svg>
+      </button>
       <button class="lang-btn" id="aboutBtn" data-i18n="about.button">关于</button>
-      <button class="lang-btn" id="langBtn">EN</button>
     </div>
   </nav>
 
@@ -129,11 +131,17 @@
             </select>
           </label>
           <label class="check inline"><input type="checkbox" id="verifyChk" checked> <span data-i18n="opt.verify">导入后校验行数</span></label>
-          <label class="check inline"><input type="checkbox" id="detailLogChk"> <span data-i18n="opt.detailLog">详细日志</span> <span class="opt-hint" data-i18n="opt.detailLogHint">（详细日志输出可能会拖慢导入速度）</span></label>
           <label class="check inline"><input type="checkbox" id="authEnable"> <span data-i18n="auth.enable">创建账号</span></label>
           <label class="check inline"><input type="checkbox" id="grantEnable"> <span data-i18n="grant.enable">授权已有账号</span></label>
           <label class="check inline"><input type="checkbox" id="resetEnable"> <span data-i18n="reset.enable">导入前删除数据库</span></label>
           <label class="check inline"><input type="checkbox" id="scriptEnable"> <span data-i18n="script.enable">导入后执行自定义 SQL</span></label>
+        </div>
+        <!-- 详细日志开关已移入全局设置（settingsModal），此处不再重复展示 -->
+
+        <!-- 激进模式：受全局设置总开关控制；关闭时整块收起为一行提示 -->
+        <div class="aggr-off-note" id="aggrOffNote" hidden>
+          <span data-i18n="aggr.offNote">激进导入参数未开启：实例参数保持原值导入。可在「全局设置 → 导入行为」中开启后再逐项配置。</span>
+          <button class="mini-btn" id="aggrOpenSettings" type="button" data-i18n="aggr.openSettings">去开启</button>
         </div>
         <div class="opt-note" id="optNote" hidden></div>
 
@@ -233,6 +241,100 @@
       <button class="ghost" id="stopBtn" hidden data-i18n="nav.stop">停止</button>
     </div>
   </footer>
+</div>
+
+<!-- 全局设置弹窗：外观（主题/字体/字号）与导入行为（语言/详细日志/激进参数总开关） -->
+<div class="modal" id="settingsModal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <span data-i18n="settings.title">全局设置</span>
+      <button class="modal-close" id="settingsClose" type="button" aria-label="close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="set-group-title" data-i18n="settings.groupAppearance">外观</div>
+      <div class="set-rows">
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.theme">主题</span>
+          <div class="segmented" id="themeSeg">
+            <button type="button" class="on" data-v="light" data-i18n="settings.themeLight">浅色</button>
+            <button type="button" data-v="dark" data-i18n="settings.themeDark">暗色</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.uiFont">界面字体</span>
+          <select id="uiFontSel" class="set-select">
+            <option value="HarmonyOS Sans SC">HarmonyOS Sans SC（内置）</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.uiFontSize">界面字号</span>
+          <select id="uiSizeSel" class="set-select">
+            <option value="11">11 px</option>
+            <option value="11.5">11.5 px</option>
+            <option value="12">12 px</option>
+            <option value="12.5" selected>12.5 px（默认）</option>
+            <option value="13">13 px</option>
+            <option value="13.5">13.5 px</option>
+            <option value="14">14 px</option>
+            <option value="15">15 px</option>
+          </select>
+          <span class="set-hint" data-i18n="settings.uiSizeHint">界面正文基准字号，标题与辅助小字按比例联动</span>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.codeFont">代码字体</span>
+          <select id="codeFontSel" class="set-select">
+            <option value="Anthropic Mono">Anthropic Mono（内置）</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.codeFontSize">代码字号</span>
+          <select id="codeSizeSel" class="set-select">
+            <option value="6">6 px</option>
+            <option value="7">7 px</option>
+            <option value="8">8 px</option>
+            <option value="9">9 px</option>
+            <option value="10" selected>10 px（默认）</option>
+            <option value="10.5">10.5 px</option>
+            <option value="11">11 px</option>
+            <option value="11.5">11.5 px</option>
+            <option value="12">12 px</option>
+            <option value="13">13 px</option>
+            <option value="14">14 px</option>
+            <option value="16">16 px</option>
+          </select>
+          <span class="set-hint" data-i18n="settings.codeSizeHint">SQL 预览、授权语句与代码块字号</span>
+        </div>
+      </div>
+
+      <div class="set-group-title" data-i18n="settings.groupImport">导入行为</div>
+      <div class="set-rows">
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.lang">语言</span>
+          <div class="segmented" id="langSeg">
+            <button type="button" class="on" data-v="zh">中文</button>
+            <button type="button" data-v="en">English</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="opt.detailLog">详细日志</span>
+          <label class="switch"><input type="checkbox" id="detailLogSwitch"><span class="track"></span></label>
+          <span class="set-hint" data-i18n="opt.detailLogHint">（详细日志输出可能会拖慢导入速度）</span>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.advanced">激进导入参数</span>
+          <label class="switch"><input type="checkbox" id="advancedSwitch"><span class="track"></span></label>
+          <span class="set-hint" data-i18n="settings.advancedHint">开启后可在第三步逐项设置实例参数，导入结束后自动恢复</span>
+        </div>
+      </div>
+      <!-- 激进导入参数明细：列明该功能涉及哪些实例参数，让用户知道开关管什么 -->
+      <div class="set-adv-list">
+        <div class="set-adv-title" data-i18n="settings.advListTitle">涉及参数（第三步「测试连接」后可逐项勾选）：</div>
+        <div class="set-adv-item"><code>innodb_flush_log_at_trx_commit</code><span data-i18n="settings.advParamFlush">1 → 2，事务提交不再每次刷盘，改为每秒合并刷盘一次（崩溃最多丢约 1 秒事务）</span></div>
+        <div class="set-adv-item"><code>sync_binlog</code><span data-i18n="settings.advParamBinlog">1 → 0，binlog 刷盘交给操作系统调度，每次提交少一次 fsync</span></div>
+        <div class="set-adv-item"><code>innodb_doublewrite</code><span data-i18n="settings.advParamDoublewrite">官方禁止在线关闭，仅展示当前值，不执行修改</span></div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="modal" id="aboutModal" hidden>

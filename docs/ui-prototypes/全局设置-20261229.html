@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<!--
+  全局设置与第三步执行页 · 设计原型（OctoMigrate For MySQL）
+  依据 ui-design 技能产出；目标前端为 Electron 原生渲染，令牌全部取自
+  renderer/style.css 的 :root（亮色 = 现值原样，暗色 = 按语义推导）。
+  字体按仓库相对路径引用（先例：docs/ui-prototypes/运行视图-20261225.html）。
+  本文件为设计稿，不参与应用打包；落地时按 S-UID-06 约束用 scoped 变量重写。
+-->
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>全局设置与执行页 · 设计原型（OctoMigrate For MySQL）</title>
+<style>
+  /* ===== 设计令牌（亮色 = renderer/style.css 现值原样） ===== */
+  :root {
+    color-scheme: light;
+    --bg: #eef1f5;
+    --panel: #ffffff;
+    --ink: #1a2028;
+    --muted: #5b6675;
+    --soft: #8a95a3;
+    --line: #dde3ea;
+    --line-soft: #e8edf3;
+    --accent: #1f6feb;
+    --accent-soft: #e8f0fe;
+    --ok: #0f766e;
+    --warn: #b45309;
+    --danger: #b42318;
+    /* 本次新增语义变量：归拢现硬编码值（来源标注） */
+    --field: #ffffff;            /* 输入框/表格/代码块底（原 #fff 硬编码） */
+    --field-2: #f8fafc;          /* 探测盒/授权盒/编辑器行号底（原 #f8fafc） */
+    --thead: #f5f8fc;            /* 表头底（原 #f5f8fc） */
+    --hover: #f8fbff;            /* 行 hover（原 #f8fbff） */
+    --dropzone: #fbfcfe;         /* 投放区底（原 #fbfcfe） */
+    --dropzone-line: #b9c6d6;    /* 投放区虚线（原 #b9c6d6） */
+    --step-badge: #eef1f5;       /* 步骤圆点未激活底（原 #eef1f5） */
+    --dz-icon: #383F51;          /* 投放区图标色（原 #383F51） */
+    --wn: #4a5565;               /* worker 名称（原 #4a5565） */
+    --aggr-bg: #fffbf4;          /* 激进模式警示底（原 #fffbf4） */
+    --aggr-line: #f0d7b4;        /* 激进模式警示框线（原 #f0d7b4） */
+    --aggr-divider: #f3e3ca;     /* 激进模式表格分隔线（原 #f3e3ca） */
+    --primary-disabled-bg: #c3ccd8;
+    --primary-disabled-fg: #f7f9fc;
+    --warn-bg: rgba(180, 83, 9, .08);
+    --danger-bg: rgba(180, 35, 24, .08);
+    --modal-mask: rgba(16, 22, 32, .45);
+    /* 字号体系（标准档 = 现值原样；设置页「界面字号」档位整体重映射） */
+    --fs-xs: 11.5px;   /* 原 11 / 11.5px 辅助小字 */
+    --fs-sm: 12px;     /* 原 12px 标签/按钮 */
+    --fs-md: 12.5px;   /* 原 12.5px 表格/正文 */
+    --fs-base: 13px;   /* 原 13px 输入/主文本 */
+    --fs-btn: 13.5px;  /* 原 13.5px 底部按钮 */
+    --fs-lg: 15px;     /* 原 15px 投放区标题 */
+    --code-fs: 10px;   /* 原 10px 代码块（独立于界面字号档） */
+    /* 字体（标准 = 现值原样；设置页可切换） */
+    --sans: "HarmonyOS Sans SC", system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    --mono: "Anthropic Mono", "HarmonyOS Sans SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  /* ===== 暗色令牌（按亮色语义推导；参考 docs/index.html #0a1220 深色系） ===== */
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0e1420;
+    --panel: #151d2b;
+    --ink: #e8edf4;
+    --muted: #a2b0c0;
+    --soft: #72839a;
+    --line: #263140;
+    --line-soft: #1e2836;
+    --accent: #5a9bff;
+    --accent-soft: rgba(90, 155, 255, .16);
+    --ok: #2fb3a0;
+    --warn: #d9922f;
+    --danger: #e5584c;
+    --field: #1b2536;
+    --field-2: #131b29;
+    --thead: #1a2434;
+    --hover: #1c2839;
+    --dropzone: #131b29;
+    --dropzone-line: #3a4a5f;
+    --step-badge: #1c2637;
+    --dz-icon: #8fa3bd;
+    --wn: #a9b8c9;
+    --aggr-bg: rgba(217, 146, 47, .07);
+    --aggr-line: rgba(217, 146, 47, .35);
+    --aggr-divider: rgba(217, 146, 47, .18);
+    --primary-disabled-bg: #2a3648;
+    --primary-disabled-fg: #55647a;
+    --warn-bg: rgba(217, 146, 47, .10);
+    --danger-bg: rgba(229, 88, 76, .12);
+    --modal-mask: rgba(4, 8, 14, .62);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--sans); line-height: 1.6; -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  button { font-family: var(--sans); }
+
+  /* ===== 原型演示工具条（仅原型存在，非产品功能） ===== */
+  .proto-bar {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+    padding: 6px 14px; background: var(--thead); border-bottom: 1px solid var(--line);
+    font-size: var(--fs-xs); color: var(--soft);
+  }
+  .proto-bar b { color: var(--muted); font-weight: 600; }
+  .proto-bar .proto-tag {
+    padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent);
+    font-size: var(--fs-xs);
+  }
+
+  .app { height: calc(100vh - 30px); display: flex; flex-direction: column; background: var(--bg); overflow: hidden; }
+
+  /* ===== 三步向导 + 顶栏（调整后：GitHub · 设置 · 关于） ===== */
+  .steps {
+    flex: 0 0 54px; display: flex; align-items: center; justify-content: center;
+    border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .step {
+    display: flex; align-items: center; gap: 8px; padding: 6px 14px;
+    border: none; background: none; cursor: pointer;
+    font-size: var(--fs-base); color: var(--soft);
+  }
+  .step i {
+    display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+    background: var(--step-badge); color: var(--muted); font-style: normal;
+    font-size: var(--fs-sm); font-weight: 600;
+  }
+  .step.on { color: var(--ink); font-weight: 400; }
+  .step.on i { background: var(--accent); color: #fff; }
+  .step.done { color: var(--muted); }
+  .step.done i { background: var(--ok); color: #fff; }
+  .step-line { width: 56px; height: 1px; background: var(--line); }
+  .steps { position: relative; }
+  .lang-switch { position: absolute; right: 20px; top: 50%; transform: translateY(-50%); display: flex; gap: 8px; }
+  .lang-btn {
+    padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+    color: var(--muted); font-size: var(--fs-sm); cursor: pointer;
+  }
+  .lang-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .lang-btn.icon-btn { display: inline-flex; align-items: center; padding: 5px 8px; }
+  .lang-btn.icon-btn svg { width: 14px; height: 14px; display: block; }
+  /* 新增：设置齿轮按钮，位于 GitHub 与「关于」之间 */
+  .lang-btn.icon-btn.on-page { border-color: var(--accent); color: var(--accent); }
+
+  .body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+  .pane { display: none; flex: 1; min-height: 0; }
+  .pane.on { display: flex; }
+  .pane[data-pane="2"] { padding: 22px 28px; overflow-y: auto; flex-direction: column; }
+  .pane-inner { width: 100%; display: flex; flex-direction: column; gap: 14px; }
+
+  /* ===== 第三步：参数行（调整后：详细日志移入全局设置） ===== */
+  .opt-row { display: flex; align-items: flex-end; gap: 22px; flex-wrap: wrap; }
+  .opt-row > label { width: 190px; }
+  .opt-row > label.check.inline { width: auto; padding-bottom: 10px; }
+  label { font-size: var(--fs-sm); color: var(--muted); display: flex; flex-direction: column; gap: 5px; }
+  input, select {
+    font-family: var(--sans); font-size: var(--fs-base); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+    background: var(--field); width: 100%; outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .check { flex-direction: row; align-items: center; gap: 8px; font-size: var(--fs-base); color: var(--ink); }
+  .check input { width: auto; }
+  .check.inline { flex-direction: row; align-items: center; gap: 6px; font-size: var(--fs-md); }
+  .check.danger { color: var(--danger); font-size: var(--fs-sm); align-items: flex-start; }
+  .check.danger input { margin-top: 3px; }
+
+  /* 激进模式警示块（调整后受全局设置总开关控制；关闭时整块收起为一行说明） */
+  .aggr-box {
+    border: 1px solid var(--aggr-line); border-radius: 8px; background: var(--aggr-bg);
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .aggr-off-note {
+    border: 1px dashed var(--line); border-radius: 8px; background: var(--field-2);
+    padding: 10px 12px; font-size: var(--fs-sm); color: var(--muted);
+  }
+  .aggr-off-note button {
+    margin-left: 8px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--field); color: var(--accent); font-size: var(--fs-xs); cursor: pointer;
+  }
+  .aggr-hint { font-size: var(--fs-sm); color: var(--warn); }
+  .aggr-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-md); }
+  .aggr-table th, .aggr-table td {
+    text-align: left; padding: 6px 10px; border-top: 1px solid var(--aggr-divider);
+    vertical-align: top; white-space: nowrap;
+  }
+  .aggr-table th { color: var(--muted); font-weight: 600; }
+  .aggr-table th:nth-child(1) { width: 44px; }
+  .aggr-table th:nth-child(2) { width: 22%; }
+  .aggr-table th:nth-child(3) { width: 180px; }
+  .aggr-table td.note { white-space: normal; }
+  .aggr-table tr:first-child th { border-top: none; }
+  .aggr-table td.mono { font-family: var(--mono); font-size: var(--code-fs); font-variant-numeric: tabular-nums; }
+  .aggr-table td.mono:nth-child(2) { white-space: normal; word-break: break-all; }
+  .aggr-table td.mono.na { color: var(--soft); }
+
+  /* 代码块演示（auth-sql 同构：--mono + --code-fs 可被设置切换） */
+  .code-demo-label { font-size: var(--fs-sm); color: var(--muted); }
+  .auth-sql {
+    margin: 0; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 8px;
+    background: var(--field); color: var(--ink); font-family: var(--mono); font-size: var(--code-fs);
+    line-height: 1.35; white-space: pre-wrap; word-break: break-all;
+  }
+  .auth-sql .tok-kw { color: var(--accent); }
+  .auth-sql .tok-str { color: var(--ok); }
+  .auth-sql .tok-num { color: var(--warn); }
+
+  .summary-list {
+    border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+    padding: 10px 16px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .summary-list .srow { display: flex; gap: 14px; font-size: var(--fs-md); }
+  .summary-list .k { flex: 0 0 150px; color: var(--muted); }
+  .summary-list .v { flex: 1; min-width: 0; color: var(--ink); word-break: break-word; }
+
+  .footer {
+    flex: 0 0 58px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 20px; border-top: 1px solid var(--line); background: var(--panel);
+  }
+  .foot-note { font-size: var(--fs-sm); color: var(--soft); }
+  .foot-actions { display: flex; gap: 10px; }
+  button.primary {
+    min-width: 118px; padding: 9px 16px; border: none; border-radius: 7px; background: var(--accent);
+    color: #fff; font-size: var(--fs-btn); font-weight: 400; cursor: pointer;
+  }
+  button.ghost {
+    min-width: 86px; padding: 9px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel);
+    color: var(--muted); font-size: var(--fs-btn); font-weight: 400; cursor: pointer;
+  }
+
+  /* ===== 弹窗体系（与现有 about 弹窗同构） ===== */
+  .modal {
+    position: fixed; inset: 0; z-index: 50; display: flex;
+    align-items: center; justify-content: center; background: var(--modal-mask);
+  }
+  .modal-card {
+    width: min(564px, 92vw); max-height: 80vh; background: var(--panel); border-radius: 12px;
+    box-shadow: 0 18px 48px rgba(15, 23, 42, .25); display: flex; flex-direction: column; overflow: hidden;
+  }
+  html[data-theme="dark"] .modal-card { box-shadow: 0 18px 48px rgba(0, 0, 0, .5); }
+  .modal-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 18px; border-bottom: 1px solid var(--line-soft); font-size: var(--fs-base); font-weight: 600;
+  }
+  .modal-close { border: none; background: none; font-size: 18px; line-height: 1; color: var(--soft); cursor: pointer; }
+  .modal-close:hover { color: var(--ink); }
+  .modal-body { padding: 16px 18px; overflow: auto; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+  /* 设置分组标题 */
+  .set-group-title {
+    font-size: var(--fs-sm); font-weight: 600; color: var(--ink);
+    padding-bottom: 6px; border-bottom: 1px solid var(--line-soft);
+  }
+  .set-rows { display: flex; flex-direction: column; }
+  .set-row {
+    display: flex; align-items: center; gap: 14px; padding: 9px 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .set-row:last-child { border-bottom: none; }
+  .set-label { flex: 0 0 96px; font-size: var(--fs-base); color: var(--ink); }
+  .set-hint { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--soft); }
+  .set-row select { width: 210px; flex: 0 0 auto; }
+
+  /* 新控件：分段选择（主题/语言） */
+  .segmented {
+    display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 7px; background: var(--field);
+  }
+  .segmented button {
+    border: none; background: none; padding: 4px 14px; border-radius: 5px; cursor: pointer;
+    font-size: var(--fs-sm); color: var(--muted);
+  }
+  .segmented button.on { background: var(--accent); color: #fff; }
+  html[data-theme="dark"] .segmented button.on { color: #0e1420; font-weight: 600; }
+
+  /* 新控件：开关（详细日志/激进参数） */
+  .switch { position: relative; display: inline-block; flex: 0 0 auto; width: 36px; height: 20px; }
+  .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+  .switch .track {
+    position: absolute; inset: 0; border-radius: 999px; background: var(--dropzone-line);
+    transition: background .15s ease; pointer-events: none;
+  }
+  .switch .track::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+    background: #fff; transition: left .15s ease; box-shadow: 0 1px 2px rgba(0,0,0,.25);
+  }
+  .switch input:checked + .track { background: var(--accent); }
+  .switch input:checked + .track::after { left: 18px; }
+
+  /* ===== 原型底部：新 Logo 与托盘示意（折叠区，非产品界面） ===== */
+  .proto-extra { padding: 10px 28px 24px; }
+  .proto-extra details { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 10px 16px; }
+  .proto-extra summary { font-size: var(--fs-sm); color: var(--muted); cursor: pointer; }
+  .brand-row { display: flex; align-items: center; gap: 40px; padding: 14px 0 6px; flex-wrap: wrap; }
+  .brand-cell { display: flex; align-items: center; gap: 12px; }
+  .brand-cell svg { width: 44px; height: 41px; display: block; }
+  .brand-cell .brand-name { font-size: var(--fs-base); font-weight: 600; }
+  .brand-cell .brand-sub { font-size: var(--fs-xs); color: var(--soft); }
+  .tray-demo { display: flex; align-items: flex-start; gap: 16px; }
+  .tray-menu {
+    width: 168px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, .18); padding: 4px; font-size: var(--fs-base); color: var(--ink);
+  }
+  html[data-theme="dark"] .tray-menu { box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+  .tray-menu .mi { padding: 6px 12px; border-radius: 5px; }
+  .tray-menu .mi:hover { background: var(--accent-soft); }
+  .tray-menu .sep { height: 1px; background: var(--line-soft); margin: 4px 6px; }
+  .tray-note { font-size: var(--fs-xs); color: var(--soft); max-width: 320px; }
+</style>
+</head>
+<body>
+
+<!-- 原型演示工具条：快速切换演示状态（产品功能入口在设置弹窗内） -->
+<div class="proto-bar">
+  <span class="proto-tag">原型演示辅助</span>
+  <b>主题</b>
+  <button class="lang-btn" onclick="setTheme('light')">浅色</button>
+  <button class="lang-btn" onclick="setTheme('dark')">暗色</button>
+  <b>字号</b>
+  <button class="lang-btn" onclick="setUiSize('small')">小</button>
+  <button class="lang-btn" onclick="setUiSize('standard')">标准</button>
+  <button class="lang-btn" onclick="setUiSize('large')">大</button>
+  <b>语言</b>
+  <button class="lang-btn" onclick="setLang('zh')">中文</button>
+  <button class="lang-btn" onclick="setLang('en')">EN</button>
+</div>
+
+<div class="app">
+  <!-- 顶栏：GitHub 图标 · 新增设置齿轮 · 关于（国际化按钮移除） -->
+  <nav class="steps" id="steps">
+    <button class="step done"><i>1</i><span data-i18n="step.file">选择文件</span></button>
+    <span class="step-line"></span>
+    <button class="step done"><i>2</i><span data-i18n="step.conn">连接目标</span></button>
+    <span class="step-line"></span>
+    <button class="step on"><i>3</i><span data-i18n="step.run">执行</span></button>
+    <div class="lang-switch">
+      <button class="lang-btn icon-btn" title="GitHub" aria-label="GitHub">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" fill="currentColor"/></svg>
+      </button>
+      <button class="lang-btn icon-btn on-page" id="settingsBtn" title="设置" aria-label="设置">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M9.1 1a.8.8 0 0 0-.79.66l-.15.9a5.6 5.6 0 0 0-1.05.44l-.75-.53a.8.8 0 0 0-1.03.09l-.98.98a.8.8 0 0 0-.09 1.03l.53.75c-.18.33-.33.68-.44 1.05l-.9.15a.8.8 0 0 0-.66.79v1.38a.8.8 0 0 0 .66.79l.9.15c.11.37.26.72.44 1.05l-.53.75a.8.8 0 0 0 .09 1.03l.98.98a.8.8 0 0 0 1.03.09l.75-.53c.33.18.68.33 1.05.44l.15.9a.8.8 0 0 0 .79.66h1.38a.8.8 0 0 0 .79-.66l.15-.9a5.6 5.6 0 0 0 1.05-.44l.75.53a.8.8 0 0 0 1.03-.09l.98-.98a.8.8 0 0 0 .09-1.03l-.53-.75c.18-.33.33-.68.44-1.05l.9-.15a.8.8 0 0 0 .66-.79V7.31a.8.8 0 0 0-.66-.79l-.9-.15a5.6 5.6 0 0 0-.44-1.05l.53-.75a.8.8 0 0 0-.09-1.03l-.98-.98a.8.8 0 0 0-1.03-.09l-.75.53a5.6 5.6 0 0 0-1.05-.44l-.15-.9A.8.8 0 0 0 10.48 1H9.1zm.69 4.2a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 0 1 0-4.2z" transform="translate(-1.2 -0.3)"/></svg>
+      </button>
+      <button class="lang-btn" data-i18n="about.button">关于</button>
+    </div>
+  </nav>
+
+  <div class="body">
+    <!-- 第三步「执行」：调整后形态 -->
+    <section class="pane on" data-pane="2">
+      <div class="pane-inner">
+        <div class="opt-row">
+          <label><span data-i18n="opt.worker">并发 worker</span>
+            <select><option>8（推荐）</option></select>
+          </label>
+          <label><span data-i18n="opt.commit">提交阈值（MB）</span>
+            <select><option>100（推荐）</option></select>
+          </label>
+          <label><span data-i18n="opt.split">分片大小（MB）</span>
+            <select><option>128（推荐）</option></select>
+          </label>
+          <label class="check inline"><input type="checkbox" checked> <span data-i18n="opt.verify">导入后校验行数</span></label>
+          <label class="check inline"><input type="checkbox"> <span data-i18n="auth.enable">创建账号</span></label>
+          <label class="check inline"><input type="checkbox"> <span data-i18n="grant.enable">授权已有账号</span></label>
+          <label class="check inline"><input type="checkbox"> <span data-i18n="reset.enable">导入前删除数据库</span></label>
+          <label class="check inline"><input type="checkbox"> <span data-i18n="script.enable">导入后执行自定义 SQL</span></label>
+        </div>
+        <!-- 「详细日志」已移入全局设置（对比现状：原参数行第 2 个开关） -->
+
+        <!-- 激进模式：受全局设置总开关控制 -->
+        <div class="aggr-off-note" id="aggrOff">
+          <span data-i18n="aggr.offNote">激进导入参数未开启：实例参数保持原值导入。可在「全局设置 → 导入行为」中开启后再逐项配置。</span>
+          <button onclick="openSettings()">去开启</button>
+        </div>
+
+        <div class="aggr-box" id="aggrBox" hidden>
+          <div class="aggr-hint" data-i18n="aggr.hint">以下参数作用于整个 MySQL 实例，逐项独立开关，导入结束后按当前值恢复；只勾选需要的项。</div>
+          <table class="aggr-table">
+            <tr><th data-i18n="aggr.enable">启用</th><th data-i18n="aggr.param">参数</th><th data-i18n="aggr.value">当前值 → 导入值</th><th data-i18n="aggr.effect">开启后的作用</th><th data-i18n="aggr.impact">代价与风险</th></tr>
+            <tr>
+              <td class="toggle"><input type="checkbox" checked></td>
+              <td class="mono">innodb_flush_log_at_trx_commit</td>
+              <td class="mono">1（每次提交刷盘） → 2（每秒刷盘）</td>
+              <td class="note">事务提交时不再每次刷盘，改为每秒合并一次，减少每次提交的 fsync 等待；批量导入的提交次数越多，收益越明显</td>
+              <td class="note">实例级生效：崩溃或断电最多丢失约 1 秒已提交事务；同实例其它库同时受影响。对应 my.ini 的 innodb_flush_log_at_trx_commit；导入结束后自动恢复</td>
+            </tr>
+            <tr>
+              <td class="toggle"><input type="checkbox"></td>
+              <td class="mono">sync_binlog</td>
+              <td class="mono">1（每次提交刷盘） → 0（由系统决定刷盘）</td>
+              <td class="note">binlog 刷盘交给操作系统调度，每次提交少一次 fsync；目标实例开启 binlog 时才有收益</td>
+              <td class="note">实例级生效：崩溃时可能丢失最后少量 binlog 事件，影响从库同步与基于 binlog 的恢复粒度；导入结束后自动恢复</td>
+            </tr>
+            <tr>
+              <td class="toggle"><input type="checkbox" disabled></td>
+              <td class="mono">innodb_doublewrite</td>
+              <td class="mono na">ON（开启）</td>
+              <td class="note">关闭双写缓冲可省去每次刷脏的两倍写入量</td>
+              <td class="note">官方禁止在线在开启态与 OFF 之间切换，实例级关闭需停机改 my.ini 并重启；因此本工具不执行该项</td>
+            </tr>
+          </table>
+          <label class="check danger"><input type="checkbox"> <span data-i18n="aggr.auth">我了解以上参数作用于整个实例，并授权执行，导入结束后自动恢复</span></label>
+        </div>
+
+        <div class="code-demo-label" data-i18n="code.demoLabel">SQL 预览（代码字体 / 代码字号演示区）</div>
+        <pre class="auth-sql"><span class="tok-kw">CREATE USER</span> 'octo_import'@'localhost' <span class="tok-kw">IDENTIFIED BY</span> <span class="tok-str">'******'</span>;
+<span class="tok-kw">GRANT</span> <span class="tok-kw">SELECT</span>, <span class="tok-kw">INSERT</span>, <span class="tok-kw">UPDATE</span>, <span class="tok-kw">DELETE</span> <span class="tok-kw">ON</span> `target_db`.* <span class="tok-kw">TO</span> 'octo_import'@'localhost';
+<span class="tok-kw">GRANT</span> <span class="tok-kw">ALTER</span>, <span class="tok-kw">CREATE</span>, <span class="tok-kw">DROP</span>, <span class="tok-kw">INDEX</span> <span class="tok-kw">ON</span> `target_db`.* <span class="tok-kw">TO</span> 'octo_import'@'localhost';</pre>
+
+        <div class="summary-list">
+          <div class="srow"><span class="k" data-i18n="summary.file">文件</span><span class="v">big_dump_2026.sql · 7.9 GB</span></div>
+          <div class="srow"><span class="k" data-i18n="summary.db">目标库</span><span class="v">target_db @ 127.0.0.1:3306</span></div>
+          <div class="srow"><span class="k" data-i18n="summary.tables">导入表</span><span class="v">128 / 130 张</span></div>
+          <div class="srow"><span class="k" data-i18n="summary.options">并发与选项</span><span class="v">8 worker · 100 MB · 分片128 MB · 校验开 · 激进关 · 删库关 · 后置脚本关</span></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <footer class="footer">
+    <div class="foot-note" data-i18n="foot.server">MySQL 8.0.36</div>
+    <div class="foot-actions">
+      <button class="ghost" data-i18n="nav.prev">上一步</button>
+      <button class="primary" data-i18n="nav.start">开始导入</button>
+    </div>
+  </footer>
+</div>
+
+<!-- ===== 全局设置弹窗（方案 A：单页分组） ===== -->
+<div class="modal" id="settingsModal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <span data-i18n="settings.title">全局设置</span>
+      <button class="modal-close" id="settingsClose" aria-label="close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="set-group-title" data-i18n="settings.groupAppearance">外观</div>
+      <div class="set-rows">
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.theme">主题</span>
+          <div class="segmented" id="themeSeg">
+            <button class="on" data-v="light" data-i18n="settings.themeLight">浅色</button>
+            <button data-v="dark" data-i18n="settings.themeDark">暗色</button>
+          </div>
+          <span class="set-hint" data-i18n="settings.themeHint">切换界面明暗外观，即时生效</span>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.uiFont">界面字体</span>
+          <select id="uiFontSel">
+            <option value='{"base":"HarmonyOS Sans SC"}'>HarmonyOS Sans SC（内置）</option>
+            <option value='{"base":"system-ui"}'>系统默认</option>
+            <option value='{"base":"Microsoft YaHei"}'>微软雅黑</option>
+            <option value='{"base":"Segoe UI"}'>Segoe UI</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.uiFontSize">界面字号</span>
+          <select id="uiSizeSel">
+            <option value="small">小</option>
+            <option value="standard" selected>标准</option>
+            <option value="large">大</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.codeFont">代码字体</span>
+          <select id="codeFontSel">
+            <option value='{"base":"Anthropic Mono"}'>Anthropic Mono（内置）</option>
+            <option value='{"base":"Consolas"}'>Consolas</option>
+            <option value='{"base":"Cascadia Mono"}'>Cascadia Mono</option>
+            <option value='{"base":"Courier New"}'>Courier New</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.codeFontSize">代码字号</span>
+          <select id="codeSizeSel">
+            <option value="10px">10 px</option>
+            <option value="10.5px">10.5 px</option>
+            <option value="11px">11 px</option>
+            <option value="12px">12 px</option>
+            <option value="13px">13 px</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="set-group-title" data-i18n="settings.groupImport">导入行为</div>
+      <div class="set-rows">
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.lang">语言</span>
+          <div class="segmented" id="langSeg">
+            <button class="on" data-v="zh">中文</button>
+            <button data-v="en">English</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="opt.detailLog">详细日志</span>
+          <label class="switch"><input type="checkbox" id="detailLogSwitch"><span class="track"></span></label>
+          <span class="set-hint" data-i18n="opt.detailLogHint">（详细日志输出可能会拖慢导入速度）</span>
+        </div>
+        <div class="set-row">
+          <span class="set-label" data-i18n="settings.advanced">激进导入参数</span>
+          <label class="switch"><input type="checkbox" id="advancedSwitch"><span class="track"></span></label>
+          <span class="set-hint" data-i18n="settings.advancedHint">开启后可在第三步逐项设置实例参数，导入结束后自动恢复</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 原型附加：新 Logo 与托盘菜单示意 ===== -->
+<div class="proto-extra">
+  <details>
+    <summary>本版新增示意：应用图标（Logo）与托盘菜单</summary>
+    <div class="brand-row">
+      <div class="brand-cell">
+        <svg viewBox="0 0 1084 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path fill="#1296db" d="M847.644444 122.311111c2.844444 0 11.377778 2.844444 14.222223 2.844445 68.266667-8.533333 236.088889 68.266667 221.866666 93.866666-9.466311 5.233778-29.354667 9.329778-50.608355 13.698845-36.2496 7.441067-76.344889 15.655822-74.5472 31.812266 0 2.844444 2.844444 2.844444 2.844444 5.688889C1049.6 460.8 1032.533333 682.666667 867.555556 915.911111c-22.755556 31.288889-51.2 62.577778-82.488889 85.333333-19.911111 14.222222-28.444444 19.911111-42.666667 22.755556 79.644444-110.933333 116.622222-256 82.488889-398.222222C796.444444 497.777778 716.8 395.377778 614.4 329.955556h-5.688889q-2.844444 0-5.688889 2.844444c-8.533333 28.444444-5.688889 113.777778-22.755555 119.466667-22.755556 5.688889-62.577778-45.511111-88.177778-119.466667-8.533333-36.977778-8.533333-54.044444-5.688889-65.422222v-2.844445l-2.844444-2.844444c-68.266667-28.444444-122.311111-42.666667-133.688889-45.511111a776.715378 776.715378 0 0 0-5.688889-1.865956c-29.923556-9.716622-98.076444-31.857778-76.8-66.400711 25.6-39.822222 85.333333-51.2 128-62.577778C426.666667 34.133333 503.466667 2.844444 557.511111 0c54.044444 0 187.733333 28.444444 290.133333 122.311111zM773.688889 594.488889l-73.955556 119.466667h-88.177777l56.888888 93.866666-128 207.644445h-250.311111L162.133333 807.822222l56.888889-93.866666h-91.022222L0 506.311111 128 295.822222H375.466667l34.133333 56.888889 25.6-39.822222c0 14.222222 2.844444 31.288889 8.533333 54.044444 2.844444 2.844444 2.844444 8.533333 5.688889 11.377778L409.6 440.888889 349.866667 341.333333h-199.111111L51.2 503.466667l99.555556 162.133333h147.911111l-85.333334 139.377778L312.888889 967.111111h199.111111l99.555556-159.288889-85.333334-139.377778h147.911111L750.933333 546.133333c8.533333 14.222222 14.222222 31.288889 22.755556 48.355556z"/></svg>
+        <div>
+          <div class="brand-name">OctoMigrate For MySQL</div>
+          <div class="brand-sub">应用图标 / 窗口图标 / 打包图标 / 站点 favicon 统一替换</div>
+        </div>
+      </div>
+      <div class="tray-demo">
+        <div class="tray-menu">
+          <div class="mi" data-i18n="tray.showApp">打开应用</div>
+          <div class="mi" data-i18n="tray.restart">重启应用</div>
+          <div class="sep"></div>
+          <div class="mi" data-i18n="tray.exit">退出应用</div>
+        </div>
+        <div class="tray-note" data-i18n="tray.note">托盘常驻示意：关闭窗口 = 隐藏到托盘，导入在后台继续；双击托盘图标 = 打开应用；菜单文案跟随界面语言。重启应用在导入进行中会先确认。</div>
+      </div>
+    </div>
+  </details>
+</div>
+
+<script>
+  /* ===== 原型交互演示（真实落地走 settings.json 持久化） ===== */
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* 主题 */
+  function setTheme(v) {
+    document.documentElement.setAttribute('data-theme', v);
+    syncSeg('themeSeg', v);
+  }
+  /* 界面字号：5 档变量整体重映射（标准档 = style.css 现值） */
+  var SIZE_MAP = {
+    small:    { xs: '11px',   sm: '11.5px', md: '12px',   base: '12.5px', btn: '13px',   lg: '14px' },
+    standard: { xs: '11.5px', sm: '12px',   md: '12.5px', base: '13px',   btn: '13.5px', lg: '15px' },
+    large:    { xs: '12.5px', sm: '13px',   md: '13.5px', base: '14px',   btn: '14.5px', lg: '16px' }
+  };
+  function setUiSize(v) {
+    var m = SIZE_MAP[v] || SIZE_MAP.standard;
+    var root = document.documentElement.style;
+    root.setProperty('--fs-xs', m.xs);
+    root.setProperty('--fs-sm', m.sm);
+    root.setProperty('--fs-md', m.md);
+    root.setProperty('--fs-base', m.base);
+    root.setProperty('--fs-btn', m.btn);
+    root.setProperty('--fs-lg', m.lg);
+    $('uiSizeSel').value = v;
+  }
+  /* 界面字体 / 代码字体：重建字体栈（内置字体置于首位，其余回退保持现状栈序） */
+  var SANS_FALLBACK = ', system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+  var MONO_FALLBACK = ', "HarmonyOS Sans SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  function setUiFont(json) {
+    var base = JSON.parse(json).base;
+    document.documentElement.style.setProperty('--sans', '"' + base + '"' + SANS_FALLBACK);
+  }
+  function setCodeFont(json) {
+    var base = JSON.parse(json).base;
+    document.documentElement.style.setProperty('--mono', '"' + base + '"' + MONO_FALLBACK);
+  }
+  function setCodeSize(v) {
+    document.documentElement.style.setProperty('--code-fs', v);
+  }
+  /* 激进模式总开关 → 第三步激进区收放 */
+  function syncAdvanced(on) {
+    $('aggrBox').hidden = !on;
+    $('aggrOff').hidden = on;
+  }
+  /* 设置弹窗开关（Esc / 遮罩 / ×，与 about 弹窗同构） */
+  function openSettings() { $('settingsModal').hidden = false; }
+  function closeSettings() { $('settingsModal').hidden = true; }
+  function syncSeg(id, v) {
+    var btns = $(id).querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) { btns[i].classList.toggle('on', btns[i].getAttribute('data-v') === v); }
+  }
+
+  $('settingsBtn').addEventListener('click', openSettings);
+  $('settingsClose').addEventListener('click', closeSettings);
+  $('settingsModal').addEventListener('click', function (e) { if (e.target === $('settingsModal')) { closeSettings(); } });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('settingsModal').hidden) { closeSettings(); } });
+  $('themeSeg').addEventListener('click', function (e) {
+    var v = e.target.getAttribute('data-v'); if (v) { setTheme(v); }
+  });
+  $('langSeg').addEventListener('click', function (e) {
+    var v = e.target.getAttribute('data-v'); if (v) { setLang(v); }
+  });
+  $('uiFontSel').addEventListener('change', function (e) { setUiFont(e.target.value); });
+  $('uiSizeSel').addEventListener('change', function (e) { setUiSize(e.target.value); });
+  $('codeFontSel').addEventListener('change', function (e) { setCodeFont(e.target.value); });
+  $('codeSizeSel').addEventListener('change', function (e) { setCodeSize(e.target.value); });
+  $('detailLogSwitch').addEventListener('change', function () { /* 演示项，无副作用 */ });
+  $('advancedSwitch').addEventListener('change', function (e) { syncAdvanced(e.target.checked); });
+
+  /* ===== 语言演示字典（真实落地走 electron/locales/{zh,en}.json） ===== */
+  var DICT = {
+    en: {
+      'step.file': 'Select File', 'step.conn': 'Connect', 'step.run': 'Run',
+      'about.button': 'About',
+      'opt.worker': 'Workers', 'opt.commit': 'Commit size (MB)', 'opt.split': 'Shard size (MB)',
+      'opt.verify': 'Verify row counts', 'auth.enable': 'Create accounts',
+      'grant.enable': 'Grant existing users', 'reset.enable': 'Drop database before import',
+      'script.enable': 'Run custom SQL after import',
+      'aggr.offNote': 'Aggressive import parameters are off: instance variables stay untouched during import. Enable them in Global Settings → Import behavior, then configure per-item in step 3.',
+      'aggr.hint': 'These variables apply to the whole MySQL instance, each with an independent switch, and are restored after import; only enable what you need.',
+      'aggr.enable': 'On', 'aggr.param': 'Variable', 'aggr.value': 'Current → Import', 'aggr.effect': 'Effect', 'aggr.impact': 'Cost & risk',
+      'aggr.auth': 'I understand these variables apply to the whole instance and authorize execution; they are restored after import.',
+      'code.demoLabel': 'SQL preview (code font / code size demo)',
+      'summary.file': 'File', 'summary.db': 'Target DB', 'summary.tables': 'Tables', 'summary.options': 'Concurrency & options',
+      'nav.prev': 'Back', 'nav.start': 'Start Import',
+      'settings.title': 'Global Settings',
+      'settings.groupAppearance': 'Appearance', 'settings.groupImport': 'Import behavior',
+      'settings.theme': 'Theme', 'settings.themeLight': 'Light', 'settings.themeDark': 'Dark',
+      'settings.themeHint': 'Switch between light and dark appearance, applied immediately',
+      'settings.uiFont': 'UI font', 'settings.uiFontSize': 'UI font size',
+      'settings.codeFont': 'Code font', 'settings.codeFontSize': 'Code font size',
+      'settings.lang': 'Language', 'settings.advanced': 'Aggressive import',
+      'settings.advancedHint': 'Enable to configure per-instance variables in step 3; restored after import',
+      'opt.detailLog': 'Verbose log', 'opt.detailLogHint': ' (verbose log output may slow down the import)',
+      'tray.showApp': 'Show App', 'tray.restart': 'Restart', 'tray.exit': 'Exit',
+      'tray.note': 'Tray demo: closing the window hides it to the tray while the import keeps running; double-click the tray icon to reopen. Restart asks for confirmation while an import is running.'
+    }
+  };
+  function setLang(v) {
+    var lang = v === 'en' ? 'en' : 'zh-CN';
+    document.documentElement.lang = lang;
+    syncSeg('langSeg', v);
+    var dict = v === 'en' ? DICT.en : null;
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (var i = 0; i < nodes.length; i++) {
+      var key = nodes[i].getAttribute('data-i18n');
+      if (dict && dict[key]) { nodes[i].textContent = dict[key]; }
+      else if (!dict) {
+        // 中文 = 原稿文案：从内置还原表恢复
+        if (ZH_BACKUP[key] !== undefined) { nodes[i].textContent = ZH_BACKUP[key]; }
+      }
+    }
+  }
+  var ZH_BACKUP = {};
+  (function backup() {
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (var i = 0; i < nodes.length; i++) { ZH_BACKUP[nodes[i].getAttribute('data-i18n')] = nodes[i].textContent; }
+  })();
+</script>
+</body>
+</html>

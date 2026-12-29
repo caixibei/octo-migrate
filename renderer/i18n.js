@@ -43,6 +43,11 @@
     for (var j = 0; j < placeholders.length; j++) {
       placeholders[j].setAttribute('placeholder', t(placeholders[j].getAttribute('data-i18n-placeholder')));
     }
+    // 图标按钮没有可见文本，title 作为悬停标签单独翻译
+    var titled = scope.querySelectorAll('[data-i18n-title]');
+    for (var k = 0; k < titled.length; k++) {
+      titled[k].setAttribute('title', t(titled[k].getAttribute('data-i18n-title')));
+    }
   }
 
   function setMessages(nextLocale, messages) {

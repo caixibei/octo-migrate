@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, safeStorage, shell, Tray, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { scanDump, mergeRanges } = require('./importer/scanner');
@@ -32,6 +32,19 @@ const t = (key, params) => i18n.t(key, params);
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=8192');
 
 let mainWindow = null;
+// 托盘实例与退出标记：closingToTray 区分「隐藏到托盘」与「真正退出」两条路径，
+// 只有用托盘菜单「退出应用」或 before-quit 时才置 quitting，关闭窗口不再退出应用
+let tray = null;
+let quitting = false;
+// 托盘图标路径：优先用多尺寸 ICO（Windows 托盘在 100%/125%/150% DPI 下分别取
+// 16/20/24 逻辑档，多档位避免小尺寸模糊）；开发模式 ICO 与 PNG 均在 build/ 下
+function trayIconPath() {
+  const ico = path.join(__dirname, '..', 'build', 'icon.ico');
+  if (fs.existsSync(ico)) {
+    return ico;
+  }
+  return path.join(__dirname, '..', 'build', 'icon.png');
+}
 // 文件路径 -> { size, mtimeMs, result }：内存缓存带文件指纹，
 // 同一进程内文件被替换时也会失效，不会拿旧区间去导新文件
 const scanCache = new Map();
@@ -73,13 +86,101 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  // 关窗即常驻：导入任务在后台继续跑；真正退出只走托盘菜单「退出应用」
+  mainWindow.on('close', (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
   mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+/**
+ * 创建托盘图标与右键菜单。
+ *
+ * <p>菜单三项：打开应用（显示并聚焦主窗口）、重启应用（app.relaunch + 退出，
+ * 导入进行中先确认，避免重启打断后台任务）、退出应用（置退出标记后 quit）。
+ * 左键/双击托盘图标同样打开应用；文案跟随界面语言，语言切换时由 i18n:set 重建菜单。</p>
+ */
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+    { label: t('tray.showApp'), click: showMainWindow },
+    { label: t('tray.restart'), click: restartApp },
+    { type: 'separator' },
+    { label: t('tray.exit'), click: quitApp }
+  ]);
+}
+
+function createTray() {
+  tray = new Tray(trayIconPath());
+  tray.setToolTip(pkg.productName || 'OctoMigrate For MySQL');
+  tray.setContextMenu(buildTrayMenu());
+
+  // 左键单击与双击都打开应用：Windows 用户对托盘图标的第一直觉是点开主窗口
+  tray.on('click', showMainWindow);
+  tray.on('double-click', showMainWindow);
+}
+
+/**
+ * 显示并聚焦主窗口；窗口已被销毁时（如崩溃后）重建。
+ */
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/**
+ * 通过托盘菜单重启应用：app.relaunch 只安排新实例，还需退出当前实例才生效。
+ *
+ * <p>导入进行中先弹确认：导入写入目标库过程中强退会留下半导入状态，
+ * 用户确认后才执行。重启走 before-quit 置标记，托盘与窗口销毁路径一致。</p>
+ */
+function restartApp() {
+  if (pendingImport) {
+    const choice = dialog.showMessageBoxSync({
+      type: 'warning',
+      title: t('tray.restartConfirmTitle'),
+      message: t('tray.restartConfirm'),
+      buttons: [t('tray.restartConfirmOk'), t('tray.restartConfirmCancel')],
+      cancelId: 1,
+      defaultId: 1
+    });
+    if (choice !== 0) {
+      return;
+    }
+  }
+  app.relaunch();
+  quitting = true;
+  app.exit(0);
+}
+
+/**
+ * 通过托盘菜单退出应用：置退出标记后正常 quit，触发窗口 close 放行与 before-quit。
+ */
+function quitApp() {
+  quitting = true;
+  app.quit();
 }
 
 app.whenReady().then(() => {
   const saved = loadSettings();
   i18n.setLocale(saved.locale || i18n.normalize(app.getLocale()));
   createWindow();
+  createTray();
+  // 全局设置的系统字体枚举走 Chromium queryLocalFonts：需要放行 local-fonts 权限，
+  // 枚举结果只留在渲染层用于下拉展示，不上传不落盘
+  const { session } = require('electron');
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    callback(permission === 'local-fonts');
+  });
   // 安装版升级事件在窗口创建后注册：下载完成时由这里判断是否有导入任务在跑，
   // 决定立即静默重启安装还是留给退出时安装
   updater.initInstaller({
@@ -95,8 +196,26 @@ app.whenReady().then(() => {
   });
 });
 
+// 关窗后应用常驻托盘：window-all-closed 不再退出（Windows/Linux），
+// 退出统一走托盘菜单「退出应用」，由 quitApp 置标记后触发本事件
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform === 'darwin' || quitting) {
+    app.quit();
+  }
+});
+
+app.on('before-quit', () => {
+  // 任何来源的退出（含升级安装 quitAndInstall）都置标记，放行窗口 close，
+  // 避免升级重启时窗口被 hide 拦截卡在隐藏态
+  quitting = true;
+});
+
+app.on('will-quit', () => {
+  // 托盘图标随进程销毁前显式释放，避免 Windows 通知区残留幽灵图标
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
 });
 
 /**
@@ -1295,6 +1414,14 @@ function saveSettings(settings) {
     aggressive: !!settings.aggressive,
     // 逐项独立的激进开关选择集（item id）；旧版本的 aggressive 布尔值在渲染层按「全选可用项」兼容
     aggrSelected: Array.isArray(settings.aggrSelected) ? settings.aggrSelected : [],
+    // 激进导入参数总开关：独立持久化；旧配置无此字段时渲染层按勾选集合推导初值
+    advancedOn: !!settings.advancedOn,
+    // 外观偏好：主题/字体/字号由全局设置弹窗维护，缺项回退渲染层默认值
+    theme: settings.theme === 'dark' ? 'dark' : 'light',
+    uiFont: typeof settings.uiFont === 'string' && settings.uiFont ? settings.uiFont : '',
+    uiSize: typeof settings.uiSize === 'string' && settings.uiSize ? settings.uiSize : '',
+    codeFont: typeof settings.codeFont === 'string' && settings.codeFont ? settings.codeFont : '',
+    codeSize: typeof settings.codeSize === 'string' && settings.codeSize ? settings.codeSize : '',
     detailLog: !!settings.detailLog,
     authEnabled: !!settings.authEnabled,
     authAccounts: Array.isArray(settings.authAccounts) ? settings.authAccounts : [],
@@ -1669,5 +1796,9 @@ ipcMain.handle('i18n:set', (event, locale) => {
   i18n.setLocale(locale);
   const current = loadSettings();
   saveSettings(Object.assign({}, current, { locale: i18n.getLocale() }));
+  // 托盘菜单文案跟随界面语言：切换后立即重建，不等下次启动
+  if (tray) {
+    tray.setContextMenu(buildTrayMenu());
+  }
   return { ok: true, locale: i18n.getLocale() };
 });

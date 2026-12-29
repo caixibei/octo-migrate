@@ -1,6 +1,6 @@
 {
   "name": "fast-importer",
-  "version": "0.4.2-beta",
+  "version": "0.5.0-beta",
   "description": "OctoMigrate For MySQL — 大 SQL 文件分片并行导入工具",
   "main": "electron/main.js",
   "license": "MIT",
@@ -19,6 +19,7 @@
       "electron/**/*",
       "renderer/**/*",
       "build/icon.png",
+      "build/icon.ico",
       "LICENSE",
       "package.json"
     ],

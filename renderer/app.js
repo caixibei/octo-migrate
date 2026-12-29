@@ -30,7 +30,7 @@
   var commitSel = document.getElementById('commitSel');
   var splitSel = document.getElementById('splitSel');
   var verifyChk = document.getElementById('verifyChk');
-  var detailLogChk = document.getElementById('detailLogChk');
+  // 详细日志开关已迁入全局设置弹窗（settingsModal 内 detailLogSwitch）
   // 逐项独立的激进开关：容器内每个 <input class="aggr-item"> 对应一个实例级参数项
   var aggrBox = document.getElementById('aggrBox');
   var aggrHint = document.getElementById('aggrHint');
@@ -95,8 +95,20 @@
   var footNote = document.getElementById('footNote');
   var stepButtons = document.querySelectorAll('.step');
   var panes = document.querySelectorAll('.pane');
-  var langBtn = document.getElementById('langBtn');
   var repoBtn = document.getElementById('repoBtn');
+  var settingsBtn = document.getElementById('settingsBtn');
+  var settingsModal = document.getElementById('settingsModal');
+  var settingsClose = document.getElementById('settingsClose');
+  var themeSeg = document.getElementById('themeSeg');
+  var langSeg = document.getElementById('langSeg');
+  var uiFontSel = document.getElementById('uiFontSel');
+  var uiSizeSel = document.getElementById('uiSizeSel');
+  var codeFontSel = document.getElementById('codeFontSel');
+  var codeSizeSel = document.getElementById('codeSizeSel');
+  var detailLogSwitch = document.getElementById('detailLogSwitch');
+  var advancedSwitch = document.getElementById('advancedSwitch');
+  var aggrOffNote = document.getElementById('aggrOffNote');
+  var aggrOpenSettings = document.getElementById('aggrOpenSettings');
   var aboutBtn = document.getElementById('aboutBtn');
   var aboutModal = document.getElementById('aboutModal');
   var aboutClose = document.getElementById('aboutClose');
@@ -185,6 +197,20 @@
   }
 
   /**
+   * 字体/字号变化后刷新脚本编辑器的测量缓存。
+   *
+   * <p>CodeMirror 会缓存字符宽度与行高（cachedTextHeight / cachedCharWidth / 行测量），
+   * 只改 CSS 变量不会触发重新测量：文字已按新字号渲染，光标与选区坐标仍按旧字号计算，
+   * 光标会出现错位（下一次编辑触发重测后才恢复对齐）。样式变更生效后在这里强制
+   * refresh 并重新同步高度；编辑器处于隐藏状态时不测量，等 renderScript / showStep 再刷新。</p>
+   */
+  function refreshScriptEditorMetrics() {
+    if (!scriptEditor || !scriptBox || scriptBox.hidden || scriptBox.offsetParent === null) { return; }
+    scriptEditor.refresh();
+    scheduleScriptEditorHeight();
+  }
+
+  /**
    * 把主进程返回的脚本检查结果翻成当前语言文案（含行号）。
    */
   function scriptBlockText(check) {
@@ -232,6 +258,222 @@
   // 避免连续勾选时先发后到的旧结果覆盖当前选择
   var resetPreviewTimer = null;
   var resetPreviewSeq = 0;
+
+  /* ===== 全局设置：外观（主题/字体/字号）与导入行为偏好 ===== */
+
+  /* 界面字号以基准 px 枚举：五个字号变量按标准档比例从基准值推导，
+     基准 12.5px = style.css 现值；下拉枚举 11–15px，0.5 步进 */
+  var UI_SIZE_BASE_STANDARD = 12.5;
+  var UI_SIZE_RATIOS = { xs: 0.92, sm: 0.96, md: 1, base: 1.04, btn: 1.08, lg: 1.2 };
+  /* 界面字号枚举档位（px）：与设置下拉选项一一对应 */
+  var UI_SIZE_OPTIONS = [11, 11.5, 12, 12.5, 13, 13.5, 14, 15];
+  /* 界面字体栈回退段：内置字体置于首位，回退链保持原栈序保证缺字形时降级一致 */
+  var SANS_FALLBACK = ', system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+  var MONO_FALLBACK = ', "HarmonyOS Sans SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  /* 外观偏好默认值：与 style.css 现值一致；旧配置缺项时按默认补齐。
+     uiSize 为基准 px 数值字符串（'12.5'），codeSize 为 px 数值字符串（'10'），
+     应用时统一加 px 单位 */
+  var appearance = {
+    theme: 'light',
+    uiFont: 'HarmonyOS Sans SC',
+    uiSize: '12.5',
+    codeFont: 'Anthropic Mono',
+    codeSize: '10'
+  };
+  /* 激进导入参数总开关：独立于逐项勾选集合；advancedOnSet 标记配置里是否存在
+     该字段——旧配置（只有 aggrSelected）首次迁移时按「勾选非空」推导一次初值，
+     用户显式切换过后以开关为准，勾选集合只存第三步的逐项选择 */
+  var advancedOn = false;
+  var advancedOnSet = false;
+  /* 系统字体枚举缓存：queryLocalFonts 结果按打开弹窗时刷新，避免每次打开重复扫描；
+     monospace 检测用 canvas 逐字体测量，结果同样缓存 */
+  var systemFonts = null;
+  var monospaceFonts = null;
+  var fontsLoading = false;
+  /* 界面字体下拉的固定内置项：始终置顶，系统字体列表追加在后 */
+  var BUILTIN_UI_FONT = 'HarmonyOS Sans SC';
+  var BUILTIN_MONO_FONT = 'Anthropic Mono';
+  /* 界面字体常见候选：系统字体全量列表可能上千项，置顶这些高频中英文界面字体便于直达 */
+  var PREFERRED_UI_FONTS = ['Microsoft YaHei', 'Segoe UI', 'system-ui', 'PingFang SC', 'SimSun', 'SimHei', 'DengXian', 'KaiTi'];
+  var PREFERRED_MONO_FONTS = ['Consolas', 'Cascadia Mono', 'Cascadia Code', 'Courier New', 'Sarasa Mono SC', 'JetBrains Mono', 'Source Code Pro', 'Menlo'];
+
+  /**
+   * 检测字体是否等宽：用 canvas 分别测量「i」与「W」的宽度，同宽即等宽。
+   *
+   * <p>检测只在字体加载后进行；测量失败（字体名非法等）按非等宽处理，
+   * 不进代码字体下拉。12px 足以区分等宽与比例字体。</p>
+   */
+  function isMonospace(fontName) {
+    try {
+      var canvas = document.createElement('canvas');
+      var ctx = canvas.getContext('2d');
+      var font = '12px "' + fontName + '"';
+      ctx.font = font;
+      var w1 = ctx.measureText('i').width;
+      var w2 = ctx.measureText('W').width;
+      var w3 = ctx.measureText('iiiii').width;
+      // i 与 W 同宽，且 5 个 i 总宽 = 5 倍单 i 宽，双重校验排除测量毛刺
+      return w1 > 0 && w1 === w2 && Math.abs(w3 - w1 * 5) < 0.5;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /**
+   * 枚举本机系统字体（queryLocalFonts），并逐个检测等宽属性。
+   *
+   * <p>需要 local-fonts 权限（主进程已放行）+ 用户激活；失败（权限拒绝、
+   * API 缺失）时回退到常见候选名单，设置功能不因枚举失败不可用。
+   * 结果缓存到本会话，弹窗反复打开不重复扫描。</p>
+   */
+  async function loadSystemFonts() {
+    if (systemFonts || fontsLoading) { return; }
+    if (!window.queryLocalFonts) { applyFontOptions(); return; }
+    fontsLoading = true;
+    try {
+      var fonts = await window.queryLocalFonts();
+      // 同一 family 可能有多条（不同 PostScript 名），按 full_name 去重保序
+      var seen = {};
+      var names = [];
+      for (var i = 0; i < fonts.length; i++) {
+        var name = fonts[i].full_name || fonts[i].family;
+        if (name && !seen[name]) { seen[name] = true; names.push(name); }
+      }
+      systemFonts = names;
+      monospaceFonts = names.filter(isMonospace);
+    } catch (err) {
+      // 权限被拒或枚举失败：回退常见候选名单，功能不阻断
+      systemFonts = null;
+      monospaceFonts = null;
+    } finally {
+      fontsLoading = false;
+      applyFontOptions();
+    }
+  }
+
+  /**
+   * 按枚举结果填充界面/代码字体下拉：内置项置顶，其后为高频候选与系统全量列表。
+   *
+   * <p>代码字体只列等宽子集；枚举失败时回退内置项 + 常见候选（候选须在
+   * queryLocalFonts 缺失时仍可用——浏览器会按需回退渲染，选中后生效与否
+   * 以系统实际安装为准）。</p>
+   */
+  function applyFontOptions() {
+    if (!uiFontSel || !codeFontSel) { return; }
+    var previousUi = appearance.uiFont;
+    var previousCode = appearance.codeFont;
+
+    function fill(sel, builtin, preferred, allNames) {
+      sel.textContent = '';
+      function addOption(value, label) {
+        var opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = label;
+        sel.appendChild(opt);
+      }
+      addOption(builtin, builtin + (window.i18n.getLocale() === 'zh' ? '（内置）' : ' (built-in)'));
+      // 高频候选去重后置于全量列表之前
+      var listed = {};
+      listed[builtin] = true;
+      preferred.forEach(function (name) {
+        if (!listed[name] && (!allNames || allNames.indexOf(name) >= 0 || name === 'system-ui')) {
+          listed[name] = true;
+          addOption(name, name);
+        }
+      });
+      (allNames || []).forEach(function (name) {
+        if (!listed[name]) { listed[name] = true; addOption(name, name); }
+      });
+      // 当前偏好不在列表中（枚举失败或字体已卸载）时补一项保住回显
+      var values = Array.prototype.map.call(sel.options, function (o) { return o.value; });
+      if (values.indexOf(sel === uiFontSel ? previousUi : previousCode) < 0) {
+        addOption(sel === uiFontSel ? previousUi : previousCode,
+          sel === uiFontSel ? previousUi : previousCode);
+      }
+      sel.value = sel === uiFontSel ? previousUi : previousCode;
+    }
+
+    fill(uiFontSel, BUILTIN_UI_FONT, PREFERRED_UI_FONTS, systemFonts);
+    fill(codeFontSel, BUILTIN_MONO_FONT, PREFERRED_MONO_FONTS, monospaceFonts);
+  }
+
+  /**
+   * 把外观偏好应用到文档根：主题走 data-theme 属性切换变量面，
+   * 字体/字号重写对应 CSS 变量。
+   *
+   * <p>界面字号：基准 px 值按标准档比例推导五个字号变量（四舍五入到 0.1px）；
+   * 代码字号独立于界面字号，直接加 px 单位。旧配置的 'standard' 三档值或
+   * 无单位代码字号在此归一化，保证 CSS 变量始终合法。</p>
+   */
+  function applyAppearance() {
+    document.documentElement.setAttribute('data-theme', appearance.theme);
+    var root = document.documentElement.style;
+    var base = parseFloat(appearance.uiSize);
+    if (isNaN(base)) { base = UI_SIZE_BASE_STANDARD; }
+    Object.keys(UI_SIZE_RATIOS).forEach(function (key) {
+      root.setProperty('--fs-' + key, (Math.round(base * UI_SIZE_RATIOS[key] * 10) / 10) + 'px');
+    });
+    root.setProperty('--sans', '"' + appearance.uiFont + '"' + SANS_FALLBACK);
+    root.setProperty('--mono', '"' + appearance.codeFont + '"' + MONO_FALLBACK);
+    var codeSize = parseFloat(appearance.codeSize);
+    if (isNaN(codeSize)) { codeSize = 10; }
+    root.setProperty('--code-fs', codeSize + 'px');
+    // 代码字体/字号变化后 CodeMirror 的测量缓存会失效，必须重测否则光标错位
+    refreshScriptEditorMetrics();
+  }
+
+  // 内置字体通过 @font-face 异步加载：加载完成后字宽与初始测量不同，重新测量编辑器
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(function () { refreshScriptEditorMetrics(); });
+  }
+
+  /**
+   * 把设置弹窗各控件的选中态同步为当前偏好（打开弹窗或切语言后调用）。
+   */
+  function syncSettingsControls() {
+    function syncSeg(seg, value) {
+      if (!seg) { return; }
+      var buttons = seg.querySelectorAll('button');
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].classList.toggle('on', buttons[i].getAttribute('data-v') === value);
+      }
+    }
+    syncSeg(themeSeg, appearance.theme);
+    syncSeg(langSeg, window.i18n.getLocale());
+    if (uiFontSel) { uiFontSel.value = appearance.uiFont; }
+    if (uiSizeSel) { uiSizeSel.value = appearance.uiSize; }
+    if (codeFontSel) { codeFontSel.value = appearance.codeFont; }
+    if (codeSizeSel) { codeSizeSel.value = appearance.codeSize; }
+    // 详细日志开关选中态就是其当前值，无需回填
+    // 激进总开关回显独立状态 advancedOn（旧配置只有勾选集合时按勾选非空推导）
+    if (advancedSwitch) { advancedSwitch.checked = advancedOn; }
+  }
+
+  /**
+   * 激进模式是否启用：独立总开关状态；旧配置迁移场景（无开关但有勾选）按勾选非空判定。
+   *
+   * <p>导入请求与第三步 UI 门控都必须走这里判定，保证「开关关了即使有勾选也不执行」
+   * 的一致语义；开关打开但未探测时表现为第三步的「去开启」反向提示与空表格。</p>
+   */
+  function advancedEnabled() {
+    return advancedOn || (!advancedOnSet && aggrSelection.length > 0);
+  }
+
+  /**
+   * 第三步激进区的收放：总开关关闭时整块收起为一行提示；开启后表格显隐交给
+   * renderAggr（未探测时同样收起，由提示行引导先「测试连接」）。
+   */
+  function renderAdvancedState() {
+    var on = advancedEnabled();
+    if (aggrOffNote) { aggrOffNote.hidden = on; }
+    if (!on) {
+      aggrBox.hidden = true;
+    } else {
+      renderAggr();
+    }
+    updateFooter();
+    if (step === 2) { updateSummary(); }
+  }
 
   function fmtSize(bytes) {
     if (!bytes) { return '—'; }
@@ -693,9 +935,17 @@
       workerCount: workerSel.value,
       commitMB: commitSel.value,
       splitMB: splitSel.value,
-      aggressive: aggrSelected().length > 0,
+      aggressive: advancedEnabled() && aggrSelected().length > 0,
       aggrSelected: aggrSelected(),
-      detailLog: detailLogChk.checked,
+      // 激进总开关独立持久化：下次启动按开关回显，不再从勾选集合推导
+      advancedOn: advancedOn,
+      // 外观偏好随主配置一起落盘：主题/字体/字号在设置弹窗修改后即时生效
+      theme: appearance.theme,
+      uiFont: appearance.uiFont,
+      uiSize: appearance.uiSize,
+      codeFont: appearance.codeFont,
+      codeSize: appearance.codeSize,
+      detailLog: detailLogSwitch.checked,
       authEnabled: authEnable.checked,
       grantEnabled: grantEnable.checked,
       grantPreset: grantPresetSel.value,
@@ -757,7 +1007,34 @@
       } else if (s.aggressive) {
         aggrLegacyAll = true;
       }
-      detailLogChk.checked = !!s.detailLog;
+      // 激进总开关：新配置有 advancedOn 字段则直接采用；旧配置无字段时按
+      // 「勾选非空或旧 aggressive=true」推导一次初值，此后以开关为准
+      if (typeof s.advancedOn === 'boolean') {
+        advancedOn = s.advancedOn;
+        advancedOnSet = true;
+      } else if (s.aggressive) {
+        advancedOn = true;
+        advancedOnSet = true;
+      }
+      // 详细日志开关已迁入全局设置弹窗，从配置恢复勾选状态
+      if (detailLogSwitch) { detailLogSwitch.checked = !!s.detailLog; }
+      // 外观偏好回填：旧配置缺项时保持默认值，不覆盖
+      if (s.theme === 'dark' || s.theme === 'light') { appearance.theme = s.theme; }
+      if (typeof s.uiFont === 'string' && s.uiFont) { appearance.uiFont = s.uiFont; }
+      // 界面字号回填：新配置为基准 px 数值字符串；旧配置的 small/standard/large
+      // 三档映射回标准档基准值，非法值保持默认
+      if (/^\d+(\.\d+)?$/.test(String(s.uiSize || '')) && UI_SIZE_OPTIONS.indexOf(parseFloat(s.uiSize)) >= 0) {
+        appearance.uiSize = String(parseFloat(s.uiSize));
+      } else if (s.uiSize === 'small') { appearance.uiSize = '11.5'; }
+      else if (s.uiSize === 'standard') { appearance.uiSize = '12.5'; }
+      else if (s.uiSize === 'large') { appearance.uiSize = '14'; }
+      if (typeof s.codeFont === 'string' && s.codeFont) { appearance.codeFont = s.codeFont; }
+      // 代码字号回填：归一为无单位数值字符串（旧配置可能是 '10px'）；非法值保持默认
+      if (/^\d+(\.\d+)?(px)?$/.test(String(s.codeSize || ''))) {
+        appearance.codeSize = String(parseFloat(s.codeSize));
+      }
+      applyAppearance();
+      renderAdvancedState();
       renderAggr();
       authEnable.checked = !!s.authEnabled;
       grantEnable.checked = !!s.grantEnabled;
@@ -1359,8 +1636,9 @@
       var resetBlocked = resetEnable.checked && (!resetConfirm.checked || !resetChosen);
       var scriptMissing = scriptEnable.checked && !scriptValue().trim();
       var scriptBlocked = scriptMissing || (scriptEnable.checked && !scriptConfirm.checked);
-      // 逐项开关：勾了任一项就必须先探测（拿到当前值）并勾选授权
-      var aggrPicked = aggrSelected().length > 0;
+      // 逐项开关：总开关开启且勾了任一项，就必须先探测（拿到当前值）并勾选授权；
+      // 总开关关闭时勾选集合不参与阻断，导入按原参数执行
+      var aggrPicked = advancedEnabled() && aggrSelected().length > 0;
       var aggrBlocked = aggrPicked && (!probed || !aggrAuth.checked);
       var blocked = aggrBlocked || authBlocked || grantBlocked || resetBlocked || scriptBlocked;
       nextBtn.disabled = importing || !scanResult || blocked;
@@ -1426,7 +1704,7 @@
         aggr: aggrSelected().length ? t('summary.aggrCount', { n: aggrSelected().length }) : t('state.off'),
         reset: resetEnable.checked ? t('state.on') : t('state.off'),
         script: scriptEnable.checked ? t('state.on') : t('state.off'),
-        detail: detailLogChk.checked ? t('state.on') : t('state.off')
+        detail: detailLogSwitch.checked ? t('state.on') : t('state.off')
       })]
     ];
     summaryEl.innerHTML = cells.map(function (cell) {
@@ -1551,7 +1829,9 @@
 
     if (!probed) {
       aggrHint.textContent = t('aggr.hintNoProbe');
-      aggrBox.hidden = true;
+      // 总开关关闭时收起整块（renderAdvancedState 已处理提示行显隐）；开启但未探测时
+      // 由提示行说明需要先「测试连接」，aggrBox 保持收起
+      aggrBox.hidden = !advancedEnabled();
       return;
     }
     aggrBox.hidden = false;
@@ -2116,11 +2396,111 @@
   verifyChk.addEventListener('change', function () {
     if (step === 2) { updateSummary(); }
   });
-  // 详细日志是持久化选项：切换后保存配置并同步摘要
-  detailLogChk.addEventListener('change', function () {
-    scheduleSave();
-    if (step === 2) { updateSummary(); }
+  // 详细日志开关已迁入全局设置弹窗：切换后同步保存并刷新摘要
+  if (detailLogSwitch) {
+    detailLogSwitch.addEventListener('change', function () {
+      scheduleSave();
+      if (step === 2) { updateSummary(); }
+    });
+  }
+
+  /* ===== 全局设置弹窗：事件绑定 ===== */
+
+  /**
+   * 打开设置弹窗：控件选中态先同步为当前偏好，再展示；
+   * 同时触发系统字体枚举（queryLocalFonts 需要用户激活，点击事件内调用正合适），
+   * 枚举完成后异步填充字体下拉，首开先显示内置项与常见候选。
+   */
+  function openSettings() {
+    syncSettingsControls();
+    settingsModal.hidden = false;
+    loadSystemFonts();
+  }
+
+  function closeSettings() {
+    settingsModal.hidden = true;
+  }
+
+  if (settingsBtn) { settingsBtn.addEventListener('click', openSettings); }
+  if (settingsClose) { settingsClose.addEventListener('click', closeSettings); }
+  if (settingsModal) {
+    settingsModal.addEventListener('click', function (event) {
+      if (event.target === settingsModal) { closeSettings(); }
+    });
+  }
+  // Esc 关闭：与关于弹窗共用同一个按键监听入口，此处补充本弹窗分支
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && settingsModal && !settingsModal.hidden) { closeSettings(); }
   });
+
+  // 主题切换：立即应用并落盘；切主题不改任何导入参数
+  if (themeSeg) {
+    themeSeg.addEventListener('click', function (event) {
+      var value = event.target.getAttribute && event.target.getAttribute('data-v');
+      if (!value) { return; }
+      appearance.theme = value;
+      applyAppearance();
+      syncSettingsControls();
+      scheduleSave();
+    });
+  }
+  // 语言切换：复用现有 switchLocale，同时同步本弹窗的分段选中态
+  if (langSeg) {
+    langSeg.addEventListener('click', function (event) {
+      var value = event.target.getAttribute && event.target.getAttribute('data-v');
+      if (!value || value === window.i18n.getLocale()) { return; }
+      switchLocale(value).then(syncSettingsControls);
+    });
+  }
+  if (uiFontSel) {
+    uiFontSel.addEventListener('change', function () {
+      appearance.uiFont = uiFontSel.value;
+      applyAppearance();
+      scheduleSave();
+    });
+  }
+  if (uiSizeSel) {
+    uiSizeSel.addEventListener('change', function () {
+      appearance.uiSize = uiSizeSel.value;
+      applyAppearance();
+      scheduleSave();
+    });
+  }
+  if (codeFontSel) {
+    codeFontSel.addEventListener('change', function () {
+      appearance.codeFont = codeFontSel.value;
+      applyAppearance();
+      scheduleSave();
+    });
+  }
+  if (codeSizeSel) {
+    codeSizeSel.addEventListener('change', function () {
+      // 下拉枚举值即最终 px 数值，直接采用；applyAppearance 统一加单位
+      appearance.codeSize = String(parseFloat(codeSizeSel.value) || 10);
+      applyAppearance();
+      scheduleSave();
+    });
+  }
+  // 激进参数总开关：开启/关闭第三步的逐项配置区；关闭只隐藏入口，不清已保存勾选
+  if (advancedSwitch) {
+    advancedSwitch.addEventListener('change', function () {
+      advancedOn = advancedSwitch.checked;
+      advancedOnSet = true;
+      if (advancedSwitch.checked) {
+        if (aggrOffNote) { aggrOffNote.hidden = true; }
+        renderAggr();
+        updateFooter();
+        if (step === 2) { updateSummary(); }
+      } else {
+        renderAdvancedState();
+      }
+      scheduleSave();
+    });
+  }
+  // 第三步「去开启」入口：直接打开设置弹窗并触发字体枚举
+  if (aggrOpenSettings) {
+    aggrOpenSettings.addEventListener('click', openSettings);
+  }
 
   for (var s = 0; s < stepButtons.length; s++) {
     stepButtons[s].addEventListener('click', function () {
@@ -2314,7 +2694,9 @@
     }
 
     var aggrPicked = aggrSelected();
-    var aggressive = aggrPicked.length > 0;
+    // 激进模式生效条件：总开关开启（advancedEnabled）且有勾选项；开关关闭时
+    // 即使残留勾选集合也不执行任何 SET GLOBAL，避免「以为关了还在改实例参数」
+    var aggressive = advancedEnabled() && aggrPicked.length > 0;
     if (aggressive) {
       if (!probed) {
         log(t('log.aggrProbe'), 'warn');
@@ -2398,11 +2780,12 @@
           splitMB: Number(splitSel.value) || 0,
           workerCount: Number(workerSel.value) || 1,
           aggressive: aggressive,
-          // 逐项独立开关：把勾选的项 id 一并提交，主进程只对命中的项执行 SET GLOBAL
-          aggrSelected: aggrPicked,
+          // 逐项独立开关：总开关开启时才提交勾选集合，主进程只对命中的项执行 SET GLOBAL；
+          // 开关关闭提交空集合，双保险防止主进程侧残留执行路径
+          aggrSelected: aggressive ? aggrPicked : [],
           aggrAuthorized: aggressive && aggrAuth.checked,
           verify: verifyChk.checked,
-          detailLog: detailLogChk.checked,
+          detailLog: detailLogSwitch.checked,
           // 确认状态随本次请求一起提交：主进程据此判断是否允许执行写操作
           resetDb: resetEnable.checked,
           resetRevoke: resetRevoke.checked,
@@ -2460,7 +2843,6 @@
     await api.setLocale(next);
     window.i18n.setMessages(next, api.getMessages());
     window.i18n.applyStatic();
-    langBtn.textContent = next === 'zh' ? 'EN' : '中文';
     document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en';
     renderTableList();
     updateSummary();
@@ -2468,6 +2850,8 @@
     renderWorkers();
     if (probed) { renderProbe(probed); }
     renderAggr();
+    // 激进总开关关闭时的提示行文案随语言重译
+    if (aggrOffNote && aggrOffNote.hidden === false) { renderAdvancedState(); }
     renderReset();
     renderScript();
     renderVerify(lastVerify);
@@ -2476,6 +2860,8 @@
     renderGrantUsers();
     refreshGrantPreview();
     loadRecommend(false);
+    // 设置弹窗若正打开，分段选中态与控件文案随语言刷新
+    if (settingsModal && !settingsModal.hidden) { syncSettingsControls(); }
     // 关于弹窗若正打开，随语言切换重译其字段；更新状态行由事件驱动，不在此重置
     if (!aboutModal.hidden) { openAbout(); }
   }
@@ -2649,17 +3035,10 @@
   aboutModal.addEventListener('click', function (event) {
     if (event.target === aboutModal) { aboutModal.hidden = true; }
   });
-  document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && !aboutModal.hidden) { aboutModal.hidden = true; }
-  });
-
-  langBtn.addEventListener('click', function () {
-    switchLocale(window.i18n.getLocale() === 'zh' ? 'en' : 'zh');
-  });
+  // 设置弹窗的 Esc 关闭在上方事件绑定段注册；此处保留关于弹窗分支
 
   window.i18n.applyStatic();
   renderGrantPreset();
-  langBtn.textContent = window.i18n.getLocale() === 'zh' ? 'EN' : '中文';
   initSettings().then(function (saved) {
     // 首次使用（没有保存过 worker 选项）时直接采用本机推荐值
     loadRecommend(!(saved && saved.workerCount));

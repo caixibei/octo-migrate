@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.4.2--beta-blue?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-0.5.0--beta-blue?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white">
   <img alt="electron" src="https://img.shields.io/badge/Electron-%5E45.8.2-47848F?style=flat-square&logo=electron&logoColor=white">
@@ -45,6 +45,8 @@
 
 - [📖 简介](#intro)
 - [✨ 特性](#features)
+- [🖼️ 界面演示](#screens)
+- [🖥️ 0.5.0-beta 图标、托盘与全局设置](#changelog-0.5.0)
 - [🎛️ 0.4.2-beta 参数说明与界面优化](#changelog-0.4.2)
 - [🐞 0.4.1-beta 自增列修复](#changelog-0.4.1)
 - [🚀 0.4.0-beta 导入性能](#changelog-0.4.0)
@@ -98,8 +100,36 @@
 | 🔐 **权限预设** | 内置开发/测试、生产运维、生产业务三套权限脚本，按环境最小化授权 |
 | 🪟 **运行视图** | 大进度数字按完成度六档配色（红 → 橙 → 黄 → 黄绿 → 绿 → 翠绿），worker 状态两列细条展示单路进度，日志四色分级（info / ok / warn / error），默认跟随最新日志、上滚查看历史时暂停、滚回底部自动恢复 |
 | 🌐 **中英双语** | 界面文案随语言包切换（`electron/locales`、`renderer/i18n.js`）；关于弹窗免责声明为「加粗标题 + 编号条例」结构，中英文案同步 |
+| ⚙️ **全局设置** | 顶栏齿轮按钮打开全局设置：浅色 / 暗色主题，界面字体与字号（px 枚举下拉），代码字体与字号（自动枚举本机字体，代码字体只列等宽字体，内置字体置顶），语言、详细日志与激进导入参数总开关 |
+| 🖥️ **托盘常驻** | 关闭窗口隐藏到系统托盘，导入任务在后台继续；托盘菜单提供打开应用 / 重启应用 / 退出应用，导入中重启会先确认 |
 
 ---
+
+<a name="screens"></a>
+## 🖼️ 界面演示
+
+| 🏗️ 建表中 | 📦 并行灌数 |
+|:---:|:---:|
+| ![建表中](docs/screenshots/step3-ddl.png) | ![并行灌数](docs/screenshots/step3-importing.png) |
+| ✅ **导入完成 · 逐表校验通过** | ℹ️ **关于与免责声明** |
+| ![导入完成](docs/screenshots/step3-done.png) | ![关于](docs/screenshots/about.png) |
+
+---
+
+<a name="changelog-0.5.0"></a>
+## 🖥️ 0.5.0-beta 图标、托盘与全局设置（2026-12-29）
+
+- 🎨 **新应用图标与 Logo**：应用图标、窗口图标、托盘图标与关于弹窗 Logo 统一更换为 MySQL 海豚图标（`build/icon.svg` 为源，`scripts/gen-icons.js` 生成 512 PNG 与多尺寸 ICO）；`docs/icon.png` 同步更新。
+- 🖥️ **系统托盘常驻**：关闭窗口改为隐藏到托盘，导入任务在后台继续运行；托盘菜单提供「打开应用 / 重启应用 / 退出应用」，切换语言时托盘菜单同步刷新；导入进行中重启会先弹窗确认。
+- ⚙️ **全局设置弹窗**：顶栏在 GitHub 与「关于」之间新增齿轮按钮，原顶栏的国际化按钮与第三步的详细日志开关移入全局设置；设置页分「外观」「导入行为」两组：
+  - 主题：浅色 / 暗色一键切换（暗色为全套语义色变量，跟随设置持久化）；
+  - 界面字体与字号：自动读取本机字体列表（内置 HarmonyOS Sans SC 置顶），界面字号为 11–15 px 枚举下拉，标题与辅助小字按比例联动；
+  - 代码字体与字号：只列系统等宽字体（内置 Anthropic Mono 置顶），代码字号为下拉枚举，影响 SQL 预览、授权语句与代码块；
+  - 导入行为：语言切换、详细日志开关、激进导入参数总开关（开关下方列明涉及的三个实例参数及作用）。
+- 🔘 **激进导入参数开关生效**：总开关状态独立持久化，关闭时第三步隐藏参数列表并显示「去开启」引导，导入时不会附带任何 `SET GLOBAL` 参数；开启后逐项勾选照旧。
+- 🐞 **修复脚本编辑器光标错位**：切换代码字号或字体后，CodeMirror 仍沿用旧的字宽与行高缓存，导致光标、选区与文字错位（手动编辑一次即恢复）；现在应用外观后与字体加载完成时都会自动 `refresh()` 重测度量。
+
+> 完整说明与校验清单见 [docs/releases/0.5.0-beta.md](docs/releases/0.5.0-beta.md)。
 
 <a name="changelog-0.4.2"></a>
 ## 🎛️ 0.4.2-beta 参数说明与界面优化（2026-12-29）
@@ -212,8 +242,8 @@ npm run dist
 | `electron/locales/`、`renderer/i18n.js` | 中英文文案 |
 | `renderer/` | 界面（HTML/CSS/JS 与字体） |
 | `renderer/vendor/codemirror/` | 内置 SQL 编辑器（CodeMirror 5，MIT） |
-| `docs/` | GitHub Pages 落地页、社交预览图与版本发布说明（`docs/releases/`） |
-| `build/` | 打包资源（应用图标） |
+| `docs/` | GitHub Pages 落地页、社交预览图、界面演示图（`docs/screenshots/`）与版本发布说明（`docs/releases/`） |
+| `build/` | 打包资源（应用图标 PNG / ICO / SVG 源） |
 | `scripts/` | 辅助脚本 |
 
 ---
